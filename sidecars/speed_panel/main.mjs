@@ -12,6 +12,8 @@ const HUD_SRC = join(PLUGIN_ROOT, 'hud', 'hud.m');
 const HUD_APP_CONTENTS = join(PLUGIN_ROOT, 'bin', 'TokenSpeedHUD.app', 'Contents');
 const HUD_PLIST = join(HUD_APP_CONTENTS, 'Info.plist');
 const HUD_BIN = join(HUD_APP_CONTENTS, 'MacOS', 'token-speed-hud');
+const HUD_WIN_SRC = join(PLUGIN_ROOT, 'hud', 'hud.cs');
+const HUD_WIN_BIN = join(PLUGIN_ROOT, 'bin', 'token-speed-hud.exe');
 const HUD_CONFIG_PATH = join(STATE_DIR, 'hud-config.json');
 
 function ensureDir(dir) {
@@ -841,7 +843,56 @@ let hudChild = null;
 let sidecarPort = 0;
 
 function ensureHudBinary() {
-  if (process.platform !== 'darwin' || !existsSync(HUD_SRC)) return false;
+  if (process.platform === 'win32') {
+    if (!existsSync(HUD_WIN_SRC)) return null;
+    ensureDir(join(PLUGIN_ROOT, 'bin'));
+    let needBuild = !existsSync(HUD_WIN_BIN);
+    if (!needBuild) {
+      try {
+        needBuild = statSync(HUD_WIN_SRC).mtimeMs > statSync(HUD_WIN_BIN).mtimeMs;
+      } catch {
+        needBuild = true;
+      }
+    }
+    if (needBuild) {
+      const winRoot = process.env.SYSTEMROOT || 'C:\\Windows';
+      const fx64 = join(winRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319');
+      const fx32 = join(winRoot, 'Microsoft.NET', 'Framework', 'v4.0.30319');
+      const fxDir = existsSync(join(fx64, 'csc.exe')) ? fx64 : fx32;
+      const cscPath = join(fxDir, 'csc.exe');
+      const wpfDir = join(fxDir, 'WPF');
+      if (!existsSync(cscPath)) {
+        console.error('[hud] built-in Windows .NET Framework csc.exe not found at:', cscPath);
+        return null;
+      }
+      try {
+        execFileSync(
+          cscPath,
+          [
+            '/nologo',
+            '/optimize+',
+            '/target:winexe',
+            `/out:${HUD_WIN_BIN}`,
+            `/lib:${wpfDir}`,
+            '/r:System.Windows.Forms.dll',
+            '/r:System.Drawing.dll',
+            '/r:System.Web.Extensions.dll',
+            '/r:UIAutomationClient.dll',
+            '/r:UIAutomationTypes.dll',
+            '/r:WindowsBase.dll',
+            HUD_WIN_SRC,
+          ],
+          { stdio: 'pipe', windowsHide: true }
+        );
+      } catch (err) {
+        console.error('[hud] failed to build Windows HUD binary:', err?.message || err);
+        return null;
+      }
+    }
+    return existsSync(HUD_WIN_BIN) ? HUD_WIN_BIN : null;
+  }
+
+  if (process.platform !== 'darwin' || !existsSync(HUD_SRC)) return null;
   ensureDir(join(HUD_APP_CONTENTS, 'MacOS'));
   if (!existsSync(HUD_PLIST)) {
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
@@ -904,10 +955,10 @@ function ensureHudBinary() {
       writeFileSync(archMarker, process.arch, 'utf-8');
     } catch (err) {
       console.error('[hud] failed to build HUD binary (on macOS, ensure Xcode Command Line Tools are installed via `xcode-select --install`):', err?.message || err);
-      return false;
+      return null;
     }
   }
-  return existsSync(HUD_BIN);
+  return existsSync(HUD_BIN) ? HUD_BIN : null;
 }
 
 function syncHudProcess() {
@@ -922,7 +973,8 @@ function syncHudProcess() {
   if (hudChild && hudChild.exitCode === null && !hudChild.killed) {
     return;
   }
-  if (!ensureHudBinary()) return;
+  const hudExe = ensureHudBinary();
+  if (!hudExe) return;
 
   ensureDir(STATE_DIR);
   if (!existsSync(HUD_CONFIG_PATH)) {
@@ -930,9 +982,9 @@ function syncHudProcess() {
   }
 
   const child = spawn(
-    HUD_BIN,
+    hudExe,
     ['--port', String(sidecarPort), '--ppid', String(process.pid), '--config', HUD_CONFIG_PATH],
-    { stdio: 'ignore', detached: false }
+    { stdio: 'ignore', detached: false, windowsHide: true }
   );
   hudChild = child;
   child.on('exit', () => {

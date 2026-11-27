@@ -8,9 +8,13 @@ Real-time token generation speed (`tok/s`), live context window meter, prompt ca
 
 ## Highlights / 核心特性
 
-- **Native macOS Retina 2x Composer HUD (`TokenSpeedHUD.app`)**
-  - Docks cleanly onto the top edge of the Antigravity chat input box (light & dark themes auto-synced).
-  - **Adaptive Input-Box Snapping & Auto-Fit Width**: Tracks the live bounding box of Antigravity's chat input box (`AXUIElement` 1px precision once granted macOS Accessibility via 1-click prompt) so opening/closing the Left Sidebar, opening/closing/resizing any Right Pane (Browser, Terminal, Files, Sidecar), or typing multi-line prompts keeps the HUD centered and flush on the input box's top border. Automatically steps down `Pro → Standard → Minimal` when narrow split panes shrink available width.
+- **Cross-Platform Native HiDPI Composer HUD (`macOS` + `Windows 10/11`)**
+  - **macOS (`TokenSpeedHUD.app`)**: Native AppKit + CoreGraphics Retina 2x HUD, auto-compiled via `/usr/bin/clang`.
+  - **Windows (`token-speed-hud.exe`)**: Native Per-Monitor DPI V2 32-bit layered window (`UpdateLayeredWindow` + `UIAutomationClient`), auto-compiled out of the box via Windows' built-in `.NET Framework` `csc.exe` (zero Visual Studio or SDK required).
+  - **Adaptive Input-Box Snapping, Split-Screen Z-Order & Magnetic Alignment**:
+    - Tracks the live bounding box of Antigravity's chat input box (`AXUIElement` on macOS / zero-permission `UIAutomation` on Windows) across Left Sidebar toggles, Right Pane toggles/resizes, window drags/resizes, and multi-line input growth.
+    - **Window-Relative Z-Order**: Stays live when Antigravity is side-by-side with other apps (`Split View` / `Win + Left/Right` / dual monitors), while naturally tucking behind overlapping windows so it never bleeds over Chrome, Terminal, or dialogs.
+    - **Magnetic Snap-Back**: Magnetically snaps onto the input box top edge when dragged nearby, automatically pulls back stale offsets when resizing/splitting windows, and steps down `Pro → Standard → Minimal` on narrow columns.
   - **Live Pro Telemetry**: Real-time elapsed stopwatch, active step & tool name (`run_command`, `edit_file`, etc.), current turn `tok/s`, peak `tok/s`, 10-step sparkline, color-coded **Context Window Progress Bar** (`Green < 55%`, `Amber 55–79%`, `Red >= 80%`), Prompt Cache Hit `%`, Turn & Today's total output tokens, and active model tier.
   - **Multi-Session & Multi-Window Aware**: Switches metrics automatically within `0.3s` when clicking between conversations or focusing different Antigravity windows; ignores noisy background steps from unfocused windows.
   - **Free Drag & Right-Click Customization**: Drag anywhere to fine-tune alignment, double-click to reset, or right-click to switch between **Pro / Standard / Minimal** layouts and **3 font sizes (`12pt` / `13.5pt` / `15.5pt`)**.
@@ -32,10 +36,10 @@ mkdir -p ~/.gemini/config/plugins
 git clone https://github.com/Alonso-li/antigravity-token-speed-monitor.git ~/.gemini/config/plugins/token-speed-monitor
 ```
 
-Antigravity discovers plugins in `~/.gemini/config/plugins/` automatically:
-1. On **macOS**, ensure Xcode Command Line Tools are available (`xcode-select --install` if not already installed). The Sidecar compiles and launches `TokenSpeedHUD.app` automatically on startup.
-2. You can also run `./build.sh` manually at any time to verify syntax and pre-build the HUD binary.
-3. On **Windows / Linux**, the Sidecar dashboard (`Token Speed`) and per-turn chat hooks work out of the box with zero compilation.
+Antigravity discovers plugins in `~/.gemini/config/plugins/` (or `%USERPROFILE%\.gemini\config\plugins\` on Windows) automatically:
+1. On **macOS**, ensure Xcode Command Line Tools are available (`xcode-select --install` if not already installed). The Sidecar compiles and launches `TokenSpeedHUD.app` automatically on startup (`./build.sh` for manual verification).
+2. On **Windows 10 / 11**, the Sidecar automatically compiles `hud/hud.cs` into `bin/token-speed-hud.exe` using Windows' built-in `.NET Framework` compiler (`csc.exe`) with zero external dependencies (`.\build.ps1` for manual verification), and tracks the input box immediately via native Windows UI Automation.
+3. On **Linux**, the Sidecar dashboard (`Token Speed`) and per-turn chat hooks work out of the box with zero compilation.
 
 ---
 
@@ -48,7 +52,8 @@ token-speed-monitor/
 ├── hooks/
 │   └── hook.mjs                 # Pure-LLM step duration & token speed tracker
 ├── hud/
-│   └── hud.m                    # Native macOS AppKit / CoreGraphics Retina 2x HUD
+│   ├── hud.m                    # Native macOS AppKit / CoreGraphics / AXUIElement HUD
+│   └── hud.cs                   # Native Windows HiDPI Layered Window / UIAutomation HUD
 ├── sidecars/
 │   └── speed_panel/             # Auxiliary Side-Pane Web UI & local telemetry API
 │       ├── sidecar.json
@@ -59,7 +64,8 @@ token-speed-monitor/
 ├── assets/
 │   ├── logo.svg
 │   └── preview.png
-└── build.sh                     # Optional manual syntax check & native HUD builder
+├── build.sh                     # Manual syntax check & macOS HUD builder
+└── build.ps1                    # Manual syntax check & Windows HUD builder
 ```
 
 ---

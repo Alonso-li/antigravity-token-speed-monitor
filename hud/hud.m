@@ -714,6 +714,10 @@ static const CGFloat kPadY = 2.0;
 
   CGFloat _offsetX;
   CGFloat _offsetY;
+  CGFloat _rawDragX;
+  CGFloat _rawDragY;
+  CGFloat _lastAnchorX;
+  CGFloat _lastAnchorY;
   CGFloat _auxPaneWidth;
   CGFloat _availContainerWidth;
   NSInteger _lastResetSeq;
@@ -1016,14 +1020,29 @@ static const CGFloat kPadY = 2.0;
     if (ended) {
       s->_isDragging = NO;
       [s saveConfigPatch:@{@"offsetX": @(round(s->_offsetX)), @"offsetY": @(round(s->_offsetY))}];
+      [s repositionToAntigravityWindow];
     } else {
-      s->_isDragging = YES;
-      s->_offsetX += dx;
-      s->_offsetY += dy;
-      NSRect f = s->_panel.frame;
-      f.origin.x += dx;
-      f.origin.y += dy;
-      [s->_panel setFrameOrigin:f.origin];
+      if (!s->_isDragging) {
+        s->_isDragging = YES;
+        s->_rawDragX = s->_offsetX;
+        s->_rawDragY = s->_offsetY;
+      }
+      s->_rawDragX += dx;
+      s->_rawDragY += dy;
+      // Magnetic snap onto Input Box top-center or along Input Box 1px top border!
+      if (fabs(s->_rawDragX) <= 22.0 && fabs(s->_rawDragY) <= 16.0) {
+        s->_offsetX = 0.0;
+        s->_offsetY = 0.0;
+      } else if (fabs(s->_rawDragY) <= 12.0) {
+        s->_offsetX = s->_rawDragX;
+        s->_offsetY = 0.0;
+      } else {
+        s->_offsetX = s->_rawDragX;
+        s->_offsetY = s->_rawDragY;
+      }
+      CGFloat nx = round(s->_lastAnchorX + s->_offsetX);
+      CGFloat ny = round(s->_lastAnchorY + s->_offsetY);
+      [s->_panel setFrameOrigin:NSMakePoint(nx, ny)];
     }
   };
   _canvas.onDoubleClick = ^{ [weakSelf resetPositionAction]; };
@@ -1297,19 +1316,40 @@ static void searchAxComposerDFS(AXUIElementRef node,
   CFTypeRef focusedWin = NULL;
   if (AXUIElementCopyAttributeValue(_axApp, kAXFocusedWindowAttribute, &focusedWin) == kAXErrorSuccess && focusedWin) {
     if (CFGetTypeID(focusedWin) == AXUIElementGetTypeID()) {
-      winElem = (AXUIElementRef)focusedWin;
+      CGRect fwR = CGRectZero;
+      if (axReadCgRect((AXUIElementRef)focusedWin, &fwR) &&
+          fabs(fwR.origin.x - winCg.origin.x) < 32.0 &&
+          fabs(fwR.origin.y - winCg.origin.y) < 32.0 &&
+          fabs(fwR.size.width - winCg.size.width) < 32.0) {
+        winElem = (AXUIElementRef)focusedWin;
+      } else {
+        CFRelease(focusedWin);
+      }
     } else {
       CFRelease(focusedWin);
     }
   }
   if (!winElem) {
-    CFTypeRef mainWin = NULL;
-    if (AXUIElementCopyAttributeValue(_axApp, kAXMainWindowAttribute, &mainWin) == kAXErrorSuccess && mainWin) {
-      if (CFGetTypeID(mainWin) == AXUIElementGetTypeID()) {
-        winElem = (AXUIElementRef)mainWin;
-      } else {
-        CFRelease(mainWin);
+    CFTypeRef winsRef = NULL;
+    if (AXUIElementCopyAttributeValue(_axApp, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
+      if (CFGetTypeID(winsRef) == CFArrayGetTypeID()) {
+        CFArrayRef arr = (CFArrayRef)winsRef;
+        CFIndex cnt = CFArrayGetCount(arr);
+        for (CFIndex i = 0; i < cnt; i++) {
+          CFTypeRef cand = CFArrayGetValueAtIndex(arr, i);
+          if (cand && CFGetTypeID(cand) == AXUIElementGetTypeID()) {
+            CGRect cwR = CGRectZero;
+            if (axReadCgRect((AXUIElementRef)cand, &cwR) &&
+                fabs(cwR.origin.x - winCg.origin.x) < 32.0 &&
+                fabs(cwR.origin.y - winCg.origin.y) < 32.0 &&
+                fabs(cwR.size.width - winCg.size.width) < 32.0) {
+              winElem = (AXUIElementRef)CFRetain(cand);
+              break;
+            }
+          }
+        }
       }
+      CFRelease(winsRef);
     }
   }
   if (!winElem) return NO;
@@ -1397,37 +1437,68 @@ static void searchAxComposerDFS(AXUIElementRef node,
   return NO;
 }
 
-- (BOOL)findActiveAntigravityBounds:(NSRect *)outCocoaRect outPid:(pid_t *)outPid outWinCg:(CGRect *)outWinCg outPrimaryH:(CGFloat *)outPrimaryH {
+static BOOL isAntigravityApp(NSRunningApplication *app) {
+  if (!app) return NO;
+  NSString *bundle = (app.bundleIdentifier ?: @"").lowercaseString;
+  NSString *name = (app.localizedName ?: @"").lowercaseString;
+  NSString *path = (app.bundleURL.path ?: @"").lowercaseString;
+  return ([bundle containsString:@"antigravity"] ||
+          [name containsString:@"antigravity"] ||
+          [path containsString:@"antigravity.app"]);
+}
+
+- (BOOL)findActiveAntigravityBounds:(NSRect *)outCocoaRect
+                             outPid:(pid_t *)outPid
+                           outWinId:(CGWindowID *)outWinId
+                           outWinCg:(CGRect *)outWinCg
+                        outPrimaryH:(CGFloat *)outPrimaryH
+                    outAgyFrontmost:(BOOL *)outAgyFrontmost
+                     outFrontRectsCg:(NSMutableArray<NSValue *> *)frontRectsCg {
   NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-  if (!front) return NO;
+  BOOL agyFront = isAntigravityApp(front);
 
-  NSString *bundle = (front.bundleIdentifier ?: @"").lowercaseString;
-  NSString *name = (front.localizedName ?: @"").lowercaseString;
-  NSString *path = (front.bundleURL.path ?: @"").lowercaseString;
+  NSMutableSet<NSNumber *> *agyPids = [NSMutableSet set];
+  if (agyFront && front) {
+    [agyPids addObject:@(front.processIdentifier)];
+  }
+  for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+    if (!app.terminated && !app.hidden && isAntigravityApp(app)) {
+      [agyPids addObject:@(app.processIdentifier)];
+    }
+  }
+  if (agyPids.count == 0) return NO;
 
-  BOOL isAgy = ([bundle containsString:@"antigravity"] ||
-                [name containsString:@"antigravity"] ||
-                [path containsString:@"antigravity.app"]);
-  if (!isAgy) return NO;
-
-  pid_t agyPid = front.processIdentifier;
   CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
   if (!list) return NO;
 
+  pid_t selfPid = getpid();
   BOOL found = NO;
   CGRect bestCg = CGRectZero;
+  pid_t bestPid = 0;
+  CGWindowID bestWinId = 0;
 
   for (NSDictionary *w in (__bridge NSArray *)list) {
     pid_t pid = [w[(id)kCGWindowOwnerPID] intValue];
+    if (pid == selfPid) continue;
     int layer = [w[(id)kCGWindowLayer] intValue];
-    if (pid != agyPid || layer != 0) continue;
+    double alpha = w[(id)kCGWindowAlpha] ? [w[(id)kCGWindowAlpha] doubleValue] : 1.0;
+    if (alpha < 0.05) continue;
 
     CGRect bounds = CGRectZero;
     if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &bounds)) continue;
-    if (bounds.size.width < 460 || bounds.size.height < 300) continue;
-    bestCg = bounds;
-    found = YES;
-    break;
+
+    if (layer == 0 && [agyPids containsObject:@(pid)] && bounds.size.width >= 460 && bounds.size.height >= 300) {
+      bestCg = bounds;
+      bestPid = pid;
+      bestWinId = (CGWindowID)[w[(id)kCGWindowNumber] unsignedIntValue];
+      found = YES;
+      break;
+    }
+
+    // Record visible windows situated IN FRONT OF Antigravity in Z-order
+    if (frontRectsCg && layer >= 0 && layer <= 25 && bounds.size.width >= 80 && bounds.size.height >= 50) {
+      [frontRectsCg addObject:[NSValue valueWithBytes:&bounds objCType:@encode(CGRect)]];
+    }
   }
   CFRelease(list);
 
@@ -1437,9 +1508,11 @@ static void searchAxComposerDFS(AXUIElementRef node,
   CGFloat primaryH = primary ? primary.frame.size.height : 1080.0;
   CGFloat cocoaY = primaryH - (bestCg.origin.y + bestCg.size.height);
   *outCocoaRect = NSMakeRect(bestCg.origin.x, cocoaY, bestCg.size.width, bestCg.size.height);
-  if (outPid) *outPid = agyPid;
+  if (outPid) *outPid = bestPid;
+  if (outWinId) *outWinId = bestWinId;
   if (outWinCg) *outWinCg = bestCg;
   if (outPrimaryH) *outPrimaryH = primaryH;
+  if (outAgyFrontmost) *outAgyFrontmost = agyFront;
   return YES;
 }
 
@@ -1454,9 +1527,19 @@ static void searchAxComposerDFS(AXUIElementRef node,
 
   NSRect winRect = NSZeroRect;
   pid_t agyPid = 0;
+  CGWindowID agyWinId = 0;
   CGRect winCg = CGRectZero;
   CGFloat primaryH = 1080.0;
-  if (![self findActiveAntigravityBounds:&winRect outPid:&agyPid outWinCg:&winCg outPrimaryH:&primaryH]) {
+  BOOL agyFrontmost = NO;
+  NSMutableArray<NSValue *> *frontRectsCg = [NSMutableArray array];
+
+  if (![self findActiveAntigravityBounds:&winRect
+                                  outPid:&agyPid
+                                outWinId:&agyWinId
+                                outWinCg:&winCg
+                             outPrimaryH:&primaryH
+                         outAgyFrontmost:&agyFrontmost
+                          outFrontRectsCg:frontRectsCg]) {
     if (_appVisible) {
       [_panel orderOut:nil];
       _appVisible = NO;
@@ -1494,6 +1577,8 @@ static void searchAxComposerDFS(AXUIElementRef node,
     NSSize panelSize = _panel.frame.size;
     CGFloat defaultX = 0;
     CGFloat defaultY = 0;
+    CGFloat clampMinX = winRect.origin.x + 4.0;
+    CGFloat clampMaxX = winRect.origin.x + winRect.size.width - panelSize.width - 4.0;
 
     if (hasExactComposer) {
       // Exact 1px real-time tracking of Antigravity's actual Input Box!
@@ -1503,37 +1588,77 @@ static void searchAxComposerDFS(AXUIElementRef node,
       } else {
         defaultY = fmax(winRect.origin.y + 1.0, composerRect.origin.y - panelSize.height + kPadY);
       }
+      clampMinX = composerRect.origin.x - 12.0;
+      clampMaxX = NSMaxX(composerRect) - panelSize.width + 12.0;
     } else {
       // Fallback geometry using Sidecar-reported Right Aux Pane width
       defaultX = chatLeft + (chatW - panelSize.width) * 0.5;
       defaultY = winRect.origin.y + 108.0;
+      clampMinX = chatLeft + 4.0;
+      clampMaxX = chatRight - panelSize.width - 4.0;
 
       if ([_anchorPreset isEqualToString:@"center"]) {
         defaultY = winRect.origin.y + 3.0;
       } else if ([_anchorPreset isEqualToString:@"right"]) {
         defaultX = winRect.origin.x + winRect.size.width - panelSize.width - 14.0;
         defaultY = winRect.origin.y + 8.0;
+        clampMinX = winRect.origin.x + 4.0;
+        clampMaxX = winRect.origin.x + winRect.size.width - panelSize.width - 4.0;
       }
     }
 
-    CGFloat targetX = round(defaultX + _offsetX);
-    CGFloat targetY = round(defaultY + _offsetY);
+    _lastAnchorX = defaultX;
+    _lastAnchorY = defaultY;
+
+    CGFloat targetX = defaultX + _offsetX;
+    CGFloat targetY = defaultY + _offsetY;
+
+    // Auto-pull stale manual offset back onto the Composer/Chat Column when split-screen or pane toggles shift layout!
+    if (clampMaxX >= clampMinX) {
+      CGFloat pulledX = fmax(clampMinX, fmin(clampMaxX, targetX));
+      if (fabs(pulledX - targetX) >= 2.0) {
+        targetX = pulledX;
+        _offsetX = targetX - defaultX;
+      }
+    }
 
     CGFloat minX = winRect.origin.x + 4.0;
     CGFloat maxX = winRect.origin.x + winRect.size.width - panelSize.width - 4.0;
     CGFloat minY = winRect.origin.y + 0.0;
     CGFloat maxY = winRect.origin.y + winRect.size.height - panelSize.height - 4.0;
-    if (maxX >= minX) targetX = fmax(minX, fmin(maxX, targetX));
-    if (maxY >= minY) targetY = fmax(minY, fmin(maxY, targetY));
+    if (maxX >= minX) targetX = round(fmax(minX, fmin(maxX, targetX)));
+    if (maxY >= minY) targetY = round(fmax(minY, fmin(maxY, targetY)));
 
     NSPoint cur = _panel.frame.origin;
     if (fabs(cur.x - targetX) >= 1.0 || fabs(cur.y - targetY) >= 1.0) {
       [_panel setFrameOrigin:NSMakePoint(targetX, targetY)];
     }
-  }
 
-  if (!_appVisible) {
-    [_panel orderFrontRegardless];
+    // Window-relative Z-order: stay live in Split View / dual monitors, but sit naturally BEHIND overlapping windows!
+    CGRect hudCg = CGRectMake(targetX, primaryH - (targetY + panelSize.height), panelSize.width, panelSize.height);
+    BOOL occludedByFront = NO;
+    for (NSValue *val in frontRectsCg) {
+      CGRect fr = CGRectZero;
+      [val getValue:&fr];
+      if (CGRectIntersectsRect(fr, hudCg)) {
+        occludedByFront = YES;
+        break;
+      }
+    }
+
+    if (agyFrontmost && !occludedByFront) {
+      if (_panel.level != NSFloatingWindowLevel || !_appVisible) {
+        _panel.level = NSFloatingWindowLevel;
+        [_panel orderFrontRegardless];
+      }
+    } else {
+      if (_panel.level != NSNormalWindowLevel) {
+        _panel.level = NSNormalWindowLevel;
+      }
+      if (agyWinId > 0) {
+        [_panel orderWindow:NSWindowAbove relativeTo:(NSInteger)agyWinId];
+      }
+    }
     _appVisible = YES;
   }
 }
