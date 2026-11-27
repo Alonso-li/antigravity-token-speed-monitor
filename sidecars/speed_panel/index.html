@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Token Speed</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="header-top">
+        <div class="title-group">
+          <h1 class="title">Token Speed</h1>
+          <span id="live-pill" class="live-pill idle" role="status">
+            <span class="live-dot"></span>
+            <span id="live-text">就绪</span>
+          </span>
+        </div>
+        <div class="scope-switch" role="tablist" aria-label="统计范围">
+          <button type="button" class="scope-btn active" data-scope="current" role="tab" aria-selected="true">当前对话</button>
+          <button type="button" class="scope-btn" data-scope="all" role="tab" aria-selected="false">全部对话</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="main">
+      <!-- Speedometer Gauge Card -->
+      <section class="card gauge-card" id="gauge-card">
+        <div class="gauge-wrap">
+          <svg class="gauge-svg" viewBox="0 0 260 165" aria-hidden="true">
+            <defs>
+              <linearGradient id="gauge-grad" x1="0%" y1="100%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#22c55e" />
+                <stop offset="55%" stop-color="#38bdf8" />
+                <stop offset="100%" stop-color="#818cf8" />
+              </linearGradient>
+            </defs>
+            <!-- Background track: 220deg arc from 160deg to 380deg (center 130, 130, r=92) -->
+            <path id="gauge-track" class="gauge-track" fill="none" stroke-width="14" stroke-linecap="round" />
+            <!-- Active progress arc -->
+            <path id="gauge-arc" class="gauge-arc" fill="none" stroke="url(#gauge-grad)" stroke-width="14" stroke-linecap="round" />
+            <!-- Scale ticks & labels injected by JS -->
+            <g id="gauge-ticks" class="gauge-ticks"></g>
+            <!-- Needle -->
+            <g id="gauge-needle" class="gauge-needle" transform="rotate(-110 130 130)">
+              <line x1="130" y1="130" x2="130" y2="52" stroke="var(--ts-fg)" stroke-width="2.5" stroke-linecap="round" opacity="0.85" />
+              <circle cx="130" cy="130" r="6" fill="var(--ts-fg)" />
+              <circle cx="130" cy="130" r="2.5" fill="var(--ts-card)" />
+            </g>
+          </svg>
+          <div class="gauge-readout">
+            <div class="gauge-value-row">
+              <span id="gauge-value" class="gauge-value">—</span>
+              <span class="gauge-unit">tok/s</span>
+            </div>
+            <div id="gauge-sub" class="gauge-sub">等待模型响应…</div>
+          </div>
+        </div>
+
+        <div id="running-bar" class="running-bar hidden">
+          <div class="running-left">
+            <span class="pulse-ring"></span>
+            <span id="running-label">模型生成中</span>
+          </div>
+          <span id="running-timer" class="running-timer">0.0s</span>
+        </div>
+
+        <div id="latest-meta" class="latest-meta">
+          <span id="meta-model" class="meta-chip">—</span>
+          <span id="meta-tokens" class="meta-chip">输出 —</span>
+          <span id="meta-dur" class="meta-chip">耗时 —</span>
+          <span id="meta-mode" class="meta-chip muted">—</span>
+        </div>
+      </section>
+
+      <!-- HUD Controls -->
+      <section class="card hud-controls-card">
+        <div class="hud-ctrl-row">
+          <div class="hud-ctrl-info">
+            <div class="hud-ctrl-title">输入框底部实时速度条 (HUD)</div>
+            <div class="hud-ctrl-desc">悬浮于窗口底部，支持鼠标自由拖拽到输入框上/下方，双击复位</div>
+          </div>
+          <div class="hud-ctrl-actions">
+            <button type="button" id="btn-reset-hud" class="mini-btn" title="恢复到底部居中默认位置">复位</button>
+            <button type="button" id="btn-toggle-hud" class="toggle-pill on" aria-pressed="true">已开启</button>
+          </div>
+        </div>
+        <div class="hud-ctrl-row sub-row">
+          <div class="hud-ctrl-info">
+            <div class="hud-ctrl-title">聊天框每轮系统总结行</div>
+            <div class="hud-ctrl-desc">每轮回复后附加可折叠的 System Message 统计存档</div>
+          </div>
+          <button type="button" id="btn-toggle-chat" class="toggle-pill on" aria-pressed="true">已开启</button>
+        </div>
+      </section>
+
+      <!-- Summary Grid -->
+      <section class="summary-grid" aria-label="汇总统计">
+        <div class="card stat-card">
+          <div class="stat-label">平均 / 峰值速度</div>
+          <div class="stat-value"><span id="stat-avg">—</span> <span class="stat-unit">tok/s</span></div>
+          <div class="stat-sub">峰值 <span id="stat-peak">—</span> tok/s</div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-label">总输出 Token</div>
+          <div class="stat-value" id="stat-out">0</div>
+          <div class="stat-sub" id="stat-steps">0 步</div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-label">缓存命中率</div>
+          <div class="stat-value"><span id="stat-cache">0</span><span class="stat-unit">%</span></div>
+          <div class="stat-sub" id="stat-in">输入 0</div>
+        </div>
+        <div class="card stat-card">
+          <div class="stat-label">纯模型总耗时</div>
+          <div class="stat-value" id="stat-dur">0.0s</div>
+          <div class="stat-sub" id="stat-timed">已计时 0 步</div>
+        </div>
+      </section>
+
+      <!-- Trend Chart -->
+      <section class="card section-card">
+        <div class="section-head">
+          <h2 class="section-title">每步速度趋势</h2>
+          <span id="chart-hint" class="section-hint">悬停查看明细</span>
+        </div>
+        <div class="chart-box" id="chart-box">
+          <svg id="trend-svg" class="trend-svg" viewBox="0 0 360 116" preserveAspectRatio="none"></svg>
+          <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+          <div id="chart-empty" class="empty-inline">暂无已计时的步骤</div>
+        </div>
+      </section>
+
+      <!-- Per-Model Breakdown -->
+      <section class="card section-card hidden" id="models-section">
+        <div class="section-head">
+          <h2 class="section-title">分模型统计</h2>
+          <span id="models-count" class="section-hint"></span>
+        </div>
+        <div id="models-list" class="models-list"></div>
+      </section>
+
+      <!-- Step-by-Step Timeline -->
+      <section class="card section-card">
+        <div class="section-head">
+          <h2 class="section-title">逐轮记录</h2>
+          <span id="steps-hint" class="section-hint">最新在前</span>
+        </div>
+        <div id="steps-list" class="steps-list">
+          <div class="empty-inline">等待对话数据…</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

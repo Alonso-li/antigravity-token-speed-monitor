@@ -1,0 +1,10 @@
+{
+  "name": "token-speed-monitor",
+  "displayName": "Token Speed Monitor",
+  "description": "Real-time Gemini token generation speed (tok/s), live context window meter, cache hit rate, and native macOS Retina HUD for Google Antigravity.",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg",
+  "author": "Alonso-li",
+  "homepage": "https://github.com/Alonso-li/antigravity-token-speed-monitor",
+  "repository": "https://github.com/Alonso-li/antigravity-token-speed-monitor"
+}
