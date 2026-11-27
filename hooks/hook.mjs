@@ -254,20 +254,30 @@ async function main() {
       if (!hasToolCalls && Number.isFinite(startedAt) && now > startedAt) {
         durationMs = now - startedAt;
       } else if (hasToolCalls) {
-        const nextStep = steps[latestPlannerIdx + 1];
-        const nextCreatedMs = parseIsoMs(nextStep?.created_at);
-        if (Number.isFinite(nextCreatedMs) && Number.isFinite(startedAt)) {
-          // nextCreatedMs is second-resolution UTC; align startedAt to avoid negative sub-second skew.
-          const rawDiff = nextCreatedMs - startedAt;
+        // Scan all tool steps emitted by this PLANNER_RESPONSE: Antigravity stamps each tool step's created_at
+        // as its JSON arrives in the LLM stream, so the LAST tool step's created_at is the true end-of-stream!
+        let maxToolCreatedMs = NaN;
+        for (let k = latestPlannerIdx + 1; k < steps.length; k++) {
+          const st = steps[k];
+          if (!st || st.type === 'USER_INPUT' || st.type === 'PLANNER_RESPONSE') break;
+          if (st.type === 'SYSTEM_MESSAGE') continue;
+          const cms = parseIsoMs(st.created_at);
+          if (Number.isFinite(cms) && (!Number.isFinite(maxToolCreatedMs) || cms > maxToolCreatedMs)) {
+            maxToolCreatedMs = cms;
+          }
+        }
+        if (Number.isFinite(maxToolCreatedMs) && Number.isFinite(startedAt)) {
+          // maxToolCreatedMs is second-resolution UTC; align startedAt to avoid negative sub-second skew.
+          const rawDiff = maxToolCreatedMs - startedAt;
           if (rawDiff >= 300) {
             durationMs = rawDiff;
-          } else if (Number.isFinite(plannerCreatedMs) && nextCreatedMs > plannerCreatedMs) {
-            durationMs = nextCreatedMs - plannerCreatedMs;
+          } else if (Number.isFinite(plannerCreatedMs) && maxToolCreatedMs > plannerCreatedMs) {
+            durationMs = maxToolCreatedMs - plannerCreatedMs;
           } else {
             durationMs = Math.max(500, now - startedAt);
           }
-        } else if (Number.isFinite(nextCreatedMs) && Number.isFinite(plannerCreatedMs) && nextCreatedMs > plannerCreatedMs) {
-          durationMs = nextCreatedMs - plannerCreatedMs;
+        } else if (Number.isFinite(maxToolCreatedMs) && Number.isFinite(plannerCreatedMs) && maxToolCreatedMs > plannerCreatedMs) {
+          durationMs = maxToolCreatedMs - plannerCreatedMs;
         } else if (Number.isFinite(startedAt) && now > startedAt) {
           durationMs = now - startedAt;
         }
@@ -300,6 +310,17 @@ async function main() {
         };
         state.steps[String(stepIndex)] = recordedStep;
         state.modelName = model;
+
+        // Bound state file size on very long conversations (transcript.jsonl retains full history).
+        const keys = Object.keys(state.steps);
+        if (keys.length > 360) {
+          keys
+            .sort((a, b) => Number(a) - Number(b))
+            .slice(0, keys.length - 300)
+            .forEach((k) => {
+              delete state.steps[k];
+            });
+        }
       }
     }
 

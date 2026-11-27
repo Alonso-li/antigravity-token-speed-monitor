@@ -52,6 +52,16 @@ static const CGFloat kPadY = 2.0;
   BOOL _dragging;
   NSTrackingArea *_trackingArea;
   NSRect _axActionRect;
+
+  CGFloat _cachedFontScale;
+  BOOL _cachedAttrDark;
+  BOOL _cachedCacheGood;
+  NSDictionary *_cHeroAttrs;
+  NSDictionary *_cTimerAttrs;
+  NSDictionary *_cUnitAttrs;
+  NSDictionary *_cMetaAttrs;
+  NSDictionary *_cCacheAttrs;
+  NSDictionary *_cModelAttrs;
 }
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
@@ -203,47 +213,49 @@ static const CGFloat kPadY = 2.0;
   return [self accentGreen];
 }
 
-- (NSDictionary *)heroAttrs {
-  return @{
-    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:round(13.5 * [self scale] * 2.0) * 0.5 weight:NSFontWeightBold],
+- (void)ensureCachedAttrs {
+  CGFloat s = [self scale];
+  BOOL dark = self.isDark;
+  BOOL cacheGood = (self.cachePct >= 80);
+  if (_cHeroAttrs && fabs(_cachedFontScale - s) < 0.001 && _cachedAttrDark == dark && _cachedCacheGood == cacheGood) {
+    return;
+  }
+  _cachedFontScale = s;
+  _cachedAttrDark = dark;
+  _cachedCacheGood = cacheGood;
+
+  _cHeroAttrs = @{
+    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:round(13.5 * s * 2.0) * 0.5 weight:NSFontWeightBold],
     NSForegroundColorAttributeName : [self fgHero],
   };
-}
-
-- (NSDictionary *)timerAttrs {
-  return @{
-    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:round(13.0 * [self scale] * 2.0) * 0.5 weight:NSFontWeightBold],
+  _cTimerAttrs = @{
+    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:round(13.0 * s * 2.0) * 0.5 weight:NSFontWeightBold],
     NSForegroundColorAttributeName : [self accentGreen],
   };
-}
-
-- (NSDictionary *)unitAttrs {
-  return @{
-    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:round(11.5 * [self scale] * 2.0) * 0.5 weight:NSFontWeightMedium],
+  _cUnitAttrs = @{
+    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:round(11.5 * s * 2.0) * 0.5 weight:NSFontWeightMedium],
     NSForegroundColorAttributeName : [self fgSubtle],
   };
-}
-
-- (NSDictionary *)metaAttrs {
-  return @{
-    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:round(12.0 * [self scale] * 2.0) * 0.5 weight:NSFontWeightSemibold],
+  _cMetaAttrs = @{
+    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:round(12.0 * s * 2.0) * 0.5 weight:NSFontWeightSemibold],
+    NSForegroundColorAttributeName : [self fgPrimaryMeta],
+  };
+  _cCacheAttrs = @{
+    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:round(12.0 * s * 2.0) * 0.5 weight:NSFontWeightSemibold],
+    NSForegroundColorAttributeName : (cacheGood ? [self accentGreen] : [self fgPrimaryMeta]),
+  };
+  _cModelAttrs = @{
+    NSFontAttributeName : [NSFont systemFontOfSize:round(11.5 * s * 2.0) * 0.5 weight:NSFontWeightSemibold],
     NSForegroundColorAttributeName : [self fgPrimaryMeta],
   };
 }
 
-- (NSDictionary *)cacheGoodAttrs {
-  return @{
-    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:round(12.0 * [self scale] * 2.0) * 0.5 weight:NSFontWeightSemibold],
-    NSForegroundColorAttributeName : (self.cachePct >= 80 ? [self accentGreen] : [self fgPrimaryMeta]),
-  };
-}
-
-- (NSDictionary *)modelAttrs {
-  return @{
-    NSFontAttributeName : [NSFont systemFontOfSize:round(11.5 * [self scale] * 2.0) * 0.5 weight:NSFontWeightSemibold],
-    NSForegroundColorAttributeName : [self fgPrimaryMeta],
-  };
-}
+- (NSDictionary *)heroAttrs { [self ensureCachedAttrs]; return _cHeroAttrs; }
+- (NSDictionary *)timerAttrs { [self ensureCachedAttrs]; return _cTimerAttrs; }
+- (NSDictionary *)unitAttrs { [self ensureCachedAttrs]; return _cUnitAttrs; }
+- (NSDictionary *)metaAttrs { [self ensureCachedAttrs]; return _cMetaAttrs; }
+- (NSDictionary *)cacheGoodAttrs { [self ensureCachedAttrs]; return _cCacheAttrs; }
+- (NSDictionary *)modelAttrs { [self ensureCachedAttrs]; return _cModelAttrs; }
 
 - (BOOL)showSparkline {
   return !self.isRunning && self.sparkValues.count >= 3;
@@ -740,6 +752,28 @@ static const CGFloat kPadY = 2.0;
   AXUIElementRef _cachedInputElem;
   AXUIElementRef _cachedCardElem;
   double _lastAxTreeScanMs;
+  double _lastAxParentVerifyMs;
+  BOOL _lastAxScanFailed;
+  BOOL _lastAxMatched;
+  NSRect _lastMatchedComposerRect;
+
+  // Throttled CGWindowList & WindowImage composer detector cache
+  double _lastWinInfoQueryMs;
+  BOOL _cachedWinFound;
+  NSRect _cachedWinCocoaRect;
+  pid_t _cachedWinPid;
+  CGWindowID _cachedWinId;
+  CGRect _cachedWinCg;
+  CGFloat _cachedPrimaryH;
+  BOOL _cachedAgyFront;
+  NSMutableArray<NSValue *> *_cachedFrontRectsCg;
+
+  uint8_t *_imgScanBuf;
+  size_t _imgScanBufCap;
+  CGRect _prevDetectedPx;
+  NSRect _cachedImgComposerRect;
+  BOOL _hasCachedImgComposer;
+  double _lastImgScanMs;
 
   // Metrics state
   BOOL _isRunning;
@@ -790,9 +824,9 @@ static const CGFloat kPadY = 2.0;
 
   [self setupWindow];
 
-  [NSTimer scheduledTimerWithTimeInterval:0.08 target:self selector:@selector(onWindowTick) userInfo:nil repeats:YES];
-  [NSTimer scheduledTimerWithTimeInterval:0.35 target:self selector:@selector(onPollTick) userInfo:nil repeats:YES];
-  [NSTimer scheduledTimerWithTimeInterval:0.07 target:self selector:@selector(onAnimTick) userInfo:nil repeats:YES];
+  [NSTimer scheduledTimerWithTimeInterval:0.10 target:self selector:@selector(onWindowTick) userInfo:nil repeats:YES];
+  [NSTimer scheduledTimerWithTimeInterval:0.38 target:self selector:@selector(onPollTick) userInfo:nil repeats:YES];
+  [NSTimer scheduledTimerWithTimeInterval:0.12 target:self selector:@selector(onAnimTick) userInfo:nil repeats:YES];
 
   [self onWindowTick];
   [self onPollTick];
@@ -854,16 +888,24 @@ static const CGFloat kPadY = 2.0;
   return 2; // pro
 }
 
+- (BOOL)hasPrecisionSnapPermission {
+  if (_lastAxMatched) return YES;
+  if (@available(macOS 10.15, *)) {
+    return CGPreflightScreenCaptureAccess();
+  }
+  return YES;
+}
+
 - (NSMenu *)buildContextMenu {
   NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Token Speed"];
 
-  BOOL axTrusted = AXIsProcessTrusted();
-  if (axTrusted) {
+  BOOL snapReady = [self hasPrecisionSnapPermission];
+  if (snapReady) {
     NSMenuItem *axOk = [[NSMenuItem alloc] initWithTitle:@"✓ 左右側欄像素級自動吸附：已啟用" action:nil keyEquivalent:@""];
     axOk.enabled = NO;
     [menu addItem:axOk];
   } else {
-    NSMenuItem *axPrompt = [[NSMenuItem alloc] initWithTitle:@"🎯 開啟「左右側欄自適應精準吸附」（授權輔助使用）" action:@selector(requestAxPermissionAction) keyEquivalent:@""];
+    NSMenuItem *axPrompt = [[NSMenuItem alloc] initWithTitle:@"🎯 開啟「左右側欄像素級自動吸附」（授權視窗邊界識別）" action:@selector(requestAxPermissionAction) keyEquivalent:@""];
     axPrompt.target = self;
     [menu addItem:axPrompt];
     NSMenuItem *toggleHint = [[NSMenuItem alloc] initWithTitle:(_hideAxHint ? @"顯示條內「開啟分欄吸附」提示按鈕" : @"隱藏條內「開啟分欄吸附」提示按鈕")
@@ -960,14 +1002,17 @@ static const CGFloat kPadY = 2.0;
 - (void)setSurfaceSeamless { _surfaceStyle = @"seamless"; [self saveConfigPatch:@{@"surfaceStyle": @"seamless"}]; [self refreshCanvas]; }
 
 - (void)requestAxPermissionAction {
-  NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
-  BOOL trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
-  if (!trusted) {
+  BOOL scOk = YES;
+  if (@available(macOS 10.15, *)) {
+    scOk = CGPreflightScreenCaptureAccess();
+    if (!scOk) {
+      scOk = CGRequestScreenCaptureAccess();
+    }
+  }
+  if (!scOk) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-      if (!AXIsProcessTrusted()) {
-        NSURL *u = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
-        if (u) [NSWorkspace.sharedWorkspace openURL:u];
-      }
+      NSURL *u = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"];
+      if (u) [NSWorkspace.sharedWorkspace openURL:u];
     });
   }
 }
@@ -1312,6 +1357,21 @@ static void searchAxComposerDFS(AXUIElementRef node,
   }
   if (!_axApp) return NO;
 
+  double nowMs = [[NSDate date] timeIntervalSince1970] * 1000.0;
+
+  // 0. Super-fast 2-IPC card rect read (<0.04ms!) for 650ms between parent re-verifications
+  if (_cachedCardElem && (nowMs - _lastAxParentVerifyMs < 650.0) && _axAppPid == pid) {
+    CGRect cardCg = CGRectZero;
+    if (axReadCgRect(_cachedCardElem, &cardCg) && [self isValidCachedComposerCg:cardCg inWindowCg:winCg]) {
+      CGFloat cocoaY = primaryH - (cardCg.origin.y + cardCg.size.height);
+      *outCocoaRect = NSMakeRect(cardCg.origin.x, cocoaY, cardCg.size.width, cardCg.size.height);
+      return YES;
+    }
+    CFRelease(_cachedCardElem);
+    _cachedCardElem = NULL;
+  }
+  _lastAxParentVerifyMs = nowMs;
+
   AXUIElementRef winElem = NULL;
   CFTypeRef focusedWin = NULL;
   if (AXUIElementCopyAttributeValue(_axApp, kAXFocusedWindowAttribute, &focusedWin) == kAXErrorSuccess && focusedWin) {
@@ -1360,12 +1420,11 @@ static void searchAxComposerDFS(AXUIElementRef node,
     _cachedWinElem = (AXUIElementRef)CFRetain(winElem);
     [self clearAxCacheForNewWindow];
     _lastAxTreeScanMs = 0;
+    _lastAxScanFailed = NO;
   }
 
-  double nowMs = [[NSDate date] timeIntervalSince1970] * 1000.0;
-
-  // 1. Ultra-fast cached path (~0.15ms): tracks Left Sidebar & Right Pane toggles/resizes in real time!
-  if (_cachedInputElem && (nowMs - _lastAxTreeScanMs < 6000.0)) {
+  // 1. Cached input element verification (~0.2ms)
+  if (_cachedInputElem && (nowMs - _lastAxTreeScanMs < 10000.0)) {
     CGRect curCg = CGRectZero;
     if (axReadCgRect(_cachedInputElem, &curCg) && curCg.size.height > 4.0) {
       AXUIElementRef cardRef = NULL;
@@ -1383,8 +1442,9 @@ static void searchAxComposerDFS(AXUIElementRef node,
     if (_cachedInputElem) { CFRelease(_cachedInputElem); _cachedInputElem = NULL; }
   }
 
-  // Throttle full tree scans to at most every 250ms
-  if (nowMs - _lastAxTreeScanMs < 250.0) {
+  // Throttle full tree scans: 400ms after cache miss, or 1800ms backoff if window currently has no composer
+  double scanCooldownMs = _lastAxScanFailed ? 1800.0 : 400.0;
+  if (nowMs - _lastAxTreeScanMs < scanCooldownMs) {
     CFRelease(winElem);
     if (_cachedCardElem) {
       CGRect cardCg = CGRectZero;
@@ -1406,6 +1466,7 @@ static void searchAxComposerDFS(AXUIElementRef node,
   CFRelease(winElem);
 
   if (bestElem) {
+    _lastAxScanFailed = NO;
     if (_cachedInputElem) CFRelease(_cachedInputElem);
     _cachedInputElem = bestElem;
     CGRect curCg = CGRectZero;
@@ -1421,6 +1482,8 @@ static void searchAxComposerDFS(AXUIElementRef node,
       }
       if (cardRef) CFRelease(cardRef);
     }
+  } else {
+    _lastAxScanFailed = YES;
   }
 
   // Backup: if inner textarea briefly remounted, check outer Composer Card element
@@ -1437,14 +1500,258 @@ static void searchAxComposerDFS(AXUIElementRef node,
   return NO;
 }
 
+static inline int rgbDiff(const uint8_t *a, const uint8_t *b) {
+  return abs((int)a[0] - (int)b[0]) + abs((int)a[1] - (int)b[1]) + abs((int)a[2] - (int)b[2]);
+}
+
+static BOOL verifyPrevCardPx(const uint8_t *buf, int W, int H, CGRect prevPx, int padCorner, int d2, int d3) {
+  int xl = (int)prevPx.origin.x;
+  int yt = (int)prevPx.origin.y;
+  int xr = (int)NSMaxX(prevPx);
+  int yb = (int)NSMaxY(prevPx);
+  if (xl < d3 + 2 || xr >= W - d3 - 2 || yt < d2 + 2 || yb >= H - d2 - 2) return NO;
+  if (xr - xl < 180 || yb - yt < 36) return NO;
+
+  int bx1 = xl + padCorner, bx2 = xr - padCorner;
+  if (bx2 <= bx1 + 24) return NO;
+  int hSamples = 0, topHits = 0, botHits = 0;
+  for (int x = bx1; x <= bx2; x += 8) {
+    hSamples++;
+    const uint8_t *pt = buf + (yt * W + x) * 4;
+    const uint8_t *ptOut = buf + ((yt - d2) * W + x) * 4;
+    const uint8_t *ptIn = buf + ((yt + d2) * W + x) * 4;
+    if (rgbDiff(pt, ptOut) >= 12 || rgbDiff(ptIn, ptOut) >= 14) topHits++;
+
+    const uint8_t *pb = buf + (yb * W + x) * 4;
+    const uint8_t *pbOut = buf + ((yb + d2) * W + x) * 4;
+    const uint8_t *pbIn = buf + ((yb - d2) * W + x) * 4;
+    if (rgbDiff(pb, pbOut) >= 12 || rgbDiff(pbIn, pbOut) >= 14) botHits++;
+  }
+  if (topHits < (int)(hSamples * 0.72) || botHits < (int)(hSamples * 0.72)) return NO;
+
+  int sy1 = yt + 12, sy2 = (int)fmin(yb - 10, yt + 40);
+  int vSamples = 0, lHits = 0, rHits = 0;
+  for (int y = sy1; y <= sy2; y += 3) {
+    vSamples++;
+    const uint8_t *pl = buf + (y * W + xl) * 4;
+    const uint8_t *plOut = buf + (y * W + (xl - d3)) * 4;
+    const uint8_t *plIn = buf + (y * W + (xl + d3)) * 4;
+    if (rgbDiff(pl, plOut) >= 12 || rgbDiff(plIn, plOut) >= 14) lHits++;
+
+    const uint8_t *pr = buf + (y * W + xr) * 4;
+    const uint8_t *prOut = buf + (y * W + (xr + d3)) * 4;
+    const uint8_t *prIn = buf + (y * W + (xr - d3)) * 4;
+    if (rgbDiff(pr, prOut) >= 12 || rgbDiff(prIn, prOut) >= 14) rHits++;
+  }
+  return vSamples >= 4 && lHits >= (int)(vSamples * 0.65) && rHits >= (int)(vSamples * 0.65);
+}
+
+static BOOL findComposerCardViaWindowImage(CGWindowID winId,
+                                           CGRect winCg,
+                                           CGFloat excludeRightW,
+                                           uint8_t **ioBuf,
+                                           size_t *ioBufCap,
+                                           CGRect *ioPrevPx,
+                                           CGRect *outCardCg) {
+  if (winId == 0 || winCg.size.width < 400 || winCg.size.height < 300) return NO;
+  if (@available(macOS 10.15, *)) {
+    if (!CGPreflightScreenCaptureAccess()) return NO;
+  }
+
+  int stripH = (int)fmin(280.0, round(winCg.size.height * 0.36));
+  CGRect stripCg = CGRectMake(winCg.origin.x, NSMaxY(winCg) - stripH, winCg.size.width, stripH);
+  CGImageRef img = CGWindowListCreateImage(stripCg,
+                                           kCGWindowListOptionIncludingWindow,
+                                           winId,
+                                           kCGWindowImageNominalResolution | kCGWindowImageBoundsIgnoreFraming);
+  if (!img) return NO;
+
+  int W = (int)CGImageGetWidth(img);
+  int H = (int)CGImageGetHeight(img);
+  if (W < 360 || H < 80) {
+    CGImageRelease(img);
+    return NO;
+  }
+
+  size_t needed = (size_t)W * (size_t)H * 4;
+  if (*ioBufCap < needed || !*ioBuf) {
+    uint8_t *nb = (uint8_t *)realloc(*ioBuf, needed);
+    if (!nb) {
+      CGImageRelease(img);
+      return NO;
+    }
+    *ioBuf = nb;
+    *ioBufCap = needed;
+  }
+
+  CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  CGContextRef ctx = CGBitmapContextCreate(*ioBuf, W, H, 8, W * 4, cs,
+                                           kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  CGColorSpaceRelease(cs);
+  if (!ctx) {
+    CGImageRelease(img);
+    return NO;
+  }
+  CGContextDrawImage(ctx, CGRectMake(0, 0, W, H), img);
+  CGContextRelease(ctx);
+  CGImageRelease(img);
+
+  const uint8_t *buf = *ioBuf;
+  CGFloat scaleX = (CGFloat)W / winCg.size.width;
+  CGFloat scaleY = (CGFloat)H / stripCg.size.height;
+  int padCorner = (int)round(16.0 * scaleX);
+  int d2 = (int)fmax(2.0, round(2.0 * scaleY));
+  int d3 = (int)fmax(3.0, round(3.0 * scaleX));
+
+  // Fast 5-microsecond verification if composer card has not moved since previous scan!
+  if (ioPrevPx && ioPrevPx->size.width > 0 && verifyPrevCardPx(buf, W, H, *ioPrevPx, padCorner, d2, d3)) {
+    *outCardCg = CGRectMake(stripCg.origin.x + round(ioPrevPx->origin.x / scaleX),
+                            stripCg.origin.y + round(ioPrevPx->origin.y / scaleY),
+                            round(ioPrevPx->size.width / scaleX),
+                            round(ioPrevPx->size.height / scaleY));
+    return YES;
+  }
+
+  int maxSearchX = W - 8;
+  if (excludeRightW > 80.0 && excludeRightW < winCg.size.width - 300.0) {
+    maxSearchX = (int)fmin((double)maxSearchX, round((winCg.size.width - excludeRightW + 4.0) * scaleX));
+  }
+
+  int minCardW = (int)round(220.0 * scaleX);
+  int maxCardW = (int)round(960.0 * scaleX);
+  int minCardH = (int)round(42.0 * scaleY);
+
+  double bestScore = -1e9;
+  CGRect bestPx = CGRectZero;
+
+  for (int y = d2 + 2; y < H - minCardH - d2; y++) {
+    if (bestScore > 0 && abs(y - (int)bestPx.origin.y) <= 2) continue;
+
+    int runStart = -1;
+    int gap = 0;
+    for (int x = 8; x <= maxSearchX; x += 4) {
+      const uint8_t *pCur = buf + (y * W + x) * 4;
+      const uint8_t *pAbove = buf + ((y - d2) * W + x) * 4;
+      const uint8_t *pBelow = buf + ((y + d2) * W + x) * 4;
+      int e = rgbDiff(pCur, pAbove);
+      int e2 = rgbDiff(pBelow, pAbove);
+      BOOL isEdge = (e >= 12 || e2 >= 14);
+
+      if (isEdge) {
+        if (runStart < 0) runStart = x;
+        gap = 0;
+      } else if (runStart >= 0) {
+        gap += 4;
+        if (gap > (int)round(8.0 * scaleX) || x + 4 > maxSearchX) {
+          int runEnd = x - gap;
+          int runW = runEnd - runStart;
+          if (runW >= minCardW - padCorner * 2 && runW <= maxCardW) {
+            int sideY1 = y + (int)round(12.0 * scaleY);
+            int sideY2 = (int)fmin(H - 6, y + (int)round(40.0 * scaleY));
+            if (sideY2 > sideY1 + 8) {
+              int bestXL = -1, bestLHits = 0;
+              int xlMin = (int)fmax(d3 + 2, runStart - padCorner - 4);
+              int xlMax = (int)fmin(maxSearchX - 20, runStart + (int)round(6.0 * scaleX));
+              for (int cx = xlMin; cx <= xlMax; cx++) {
+                int hits = 0;
+                for (int sy = sideY1; sy <= sideY2; sy += 2) {
+                  const uint8_t *pc = buf + (sy * W + cx) * 4;
+                  const uint8_t *pl = buf + (sy * W + (cx - d3)) * 4;
+                  const uint8_t *pr = buf + (sy * W + (cx + d3)) * 4;
+                  if (rgbDiff(pc, pl) >= 12 || rgbDiff(pr, pl) >= 14) hits++;
+                }
+                if (hits > bestLHits) { bestLHits = hits; bestXL = cx; }
+              }
+
+              int bestXR = -1, bestRHits = 0;
+              int xrMin = (int)fmax(bestXL + minCardW, runEnd - (int)round(6.0 * scaleX));
+              int xrMax = (int)fmin(maxSearchX - d3 - 1, runEnd + padCorner + 4);
+              for (int cx = xrMax; cx >= xrMin; cx--) {
+                int hits = 0;
+                for (int sy = sideY1; sy <= sideY2; sy += 2) {
+                  const uint8_t *pc = buf + (sy * W + cx) * 4;
+                  const uint8_t *pr = buf + (sy * W + (cx + d3)) * 4;
+                  const uint8_t *pl = buf + (sy * W + (cx - d3)) * 4;
+                  if (rgbDiff(pc, pr) >= 12 || rgbDiff(pl, pr) >= 14) hits++;
+                }
+                if (hits > bestRHits) { bestRHits = hits; bestXR = cx; }
+              }
+
+              int sideSamples = (sideY2 - sideY1) / 2 + 1;
+              if (bestXL > 0 && bestXR > bestXL + minCardW && (bestXR - bestXL) <= maxCardW &&
+                  bestLHits >= (int)(sideSamples * 0.65) && bestRHits >= (int)(sideSamples * 0.65)) {
+                int bestYB = -1;
+                double bestBotRatio = 0;
+                int bx1 = bestXL + padCorner;
+                int bx2 = bestXR - padCorner;
+                int bSamples = (bx2 - bx1) / 6 + 1;
+                if (bSamples >= 10) {
+                  for (int by = H - d2 - 2; by >= y + minCardH; by--) {
+                    int bHits = 0;
+                    for (int bx = bx1; bx <= bx2; bx += 6) {
+                      const uint8_t *pB = buf + (by * W + bx) * 4;
+                      const uint8_t *pOut = buf + ((by + d2) * W + bx) * 4;
+                      const uint8_t *pIn = buf + ((by - d2) * W + bx) * 4;
+                      if (rgbDiff(pB, pOut) >= 12 || rgbDiff(pIn, pOut) >= 14) bHits++;
+                    }
+                    double ratio = (double)bHits / (double)bSamples;
+                    if (ratio >= 0.72 && ratio > bestBotRatio) {
+                      bestBotRatio = ratio;
+                      bestYB = by;
+                      if (ratio >= 0.90) break;
+                    }
+                  }
+                }
+
+                if (bestYB > 0) {
+                  int midY = (y + bestYB) / 2;
+                  const uint8_t *outL = buf + (midY * W + (int)fmax(1, bestXL - d3 - 2)) * 4;
+                  const uint8_t *outR = buf + (midY * W + (int)fmin(W - 2, bestXR + d3 + 2)) * 4;
+                  int marginDiff = rgbDiff(outL, outR);
+                  if (marginDiff <= 28) {
+                    double distBotPts = (double)(H - bestYB) / scaleY;
+                    if (distBotPts >= 4.0 && distBotPts <= 72.0) {
+                      double cardWPts = (double)(bestXR - bestXL) / scaleX;
+                      double score = 1000.0 + bestBotRatio * 200.0 - fabs(distBotPts - 20.0) * 3.0 + fmin(220.0, cardWPts * 0.25) - marginDiff * 2.0;
+                      if (score > bestScore) {
+                        bestScore = score;
+                        bestPx = CGRectMake(bestXL, y, bestXR - bestXL, bestYB - y);
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          runStart = -1;
+          gap = 0;
+        }
+      }
+    }
+  }
+
+  if (bestScore > 0) {
+    if (ioPrevPx) *ioPrevPx = bestPx;
+    *outCardCg = CGRectMake(stripCg.origin.x + round(bestPx.origin.x / scaleX),
+                            stripCg.origin.y + round(bestPx.origin.y / scaleY),
+                            round(bestPx.size.width / scaleX),
+                            round(bestPx.size.height / scaleY));
+    return YES;
+  }
+  return NO;
+}
+
 static BOOL isAntigravityApp(NSRunningApplication *app) {
   if (!app) return NO;
   NSString *bundle = (app.bundleIdentifier ?: @"").lowercaseString;
   NSString *name = (app.localizedName ?: @"").lowercaseString;
   NSString *path = (app.bundleURL.path ?: @"").lowercaseString;
+  if ([bundle containsString:@"token-speed-hud"] || [name containsString:@"helper"] || [bundle containsString:@".helper"]) {
+    return NO;
+  }
   return ([bundle containsString:@"antigravity"] ||
-          [name containsString:@"antigravity"] ||
-          [path containsString:@"antigravity.app"]);
+          [name isEqualToString:@"antigravity"] ||
+          [path hasSuffix:@"/antigravity.app"]);
 }
 
 - (BOOL)findActiveAntigravityBounds:(NSRect *)outCocoaRect
@@ -1457,25 +1764,50 @@ static BOOL isAntigravityApp(NSRunningApplication *app) {
   NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
   BOOL agyFront = isAntigravityApp(front);
 
+  double nowMs = [[NSDate date] timeIntervalSince1970] * 1000.0;
+  double winCacheTtlMs = agyFront ? 240.0 : 480.0;
+  if (_lastWinInfoQueryMs > 0 && (nowMs - _lastWinInfoQueryMs < winCacheTtlMs) && agyFront == _cachedAgyFront) {
+    if (!_cachedWinFound) return NO;
+    *outCocoaRect = _cachedWinCocoaRect;
+    if (outPid) *outPid = _cachedWinPid;
+    if (outWinId) *outWinId = _cachedWinId;
+    if (outWinCg) *outWinCg = _cachedWinCg;
+    if (outPrimaryH) *outPrimaryH = _cachedPrimaryH;
+    if (outAgyFrontmost) *outAgyFrontmost = _cachedAgyFront;
+    if (frontRectsCg && _cachedFrontRectsCg) [frontRectsCg addObjectsFromArray:_cachedFrontRectsCg];
+    return YES;
+  }
+  _lastWinInfoQueryMs = nowMs;
+  _cachedAgyFront = agyFront;
+
   NSMutableSet<NSNumber *> *agyPids = [NSMutableSet set];
   if (agyFront && front) {
     [agyPids addObject:@(front.processIdentifier)];
-  }
-  for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
-    if (!app.terminated && !app.hidden && isAntigravityApp(app)) {
-      [agyPids addObject:@(app.processIdentifier)];
+  } else {
+    for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+      if (!app.terminated && !app.hidden && isAntigravityApp(app)) {
+        [agyPids addObject:@(app.processIdentifier)];
+      }
     }
   }
-  if (agyPids.count == 0) return NO;
+  if (agyPids.count == 0) {
+    _cachedWinFound = NO;
+    return NO;
+  }
 
   CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
-  if (!list) return NO;
+  if (!list) {
+    _cachedWinFound = NO;
+    return NO;
+  }
 
   pid_t selfPid = getpid();
   BOOL found = NO;
   CGRect bestCg = CGRectZero;
   pid_t bestPid = 0;
   CGWindowID bestWinId = 0;
+  if (!_cachedFrontRectsCg) _cachedFrontRectsCg = [NSMutableArray array];
+  [_cachedFrontRectsCg removeAllObjects];
 
   for (NSDictionary *w in (__bridge NSArray *)list) {
     pid_t pid = [w[(id)kCGWindowOwnerPID] intValue];
@@ -1496,23 +1828,34 @@ static BOOL isAntigravityApp(NSRunningApplication *app) {
     }
 
     // Record visible windows situated IN FRONT OF Antigravity in Z-order
-    if (frontRectsCg && layer >= 0 && layer <= 25 && bounds.size.width >= 80 && bounds.size.height >= 50) {
-      [frontRectsCg addObject:[NSValue valueWithBytes:&bounds objCType:@encode(CGRect)]];
+    if (layer >= 0 && layer <= 25 && bounds.size.width >= 80 && bounds.size.height >= 50) {
+      [_cachedFrontRectsCg addObject:[NSValue valueWithBytes:&bounds objCType:@encode(CGRect)]];
     }
   }
   CFRelease(list);
 
-  if (!found) return NO;
+  if (!found) {
+    _cachedWinFound = NO;
+    return NO;
+  }
 
   NSScreen *primary = NSScreen.screens.firstObject;
   CGFloat primaryH = primary ? primary.frame.size.height : 1080.0;
   CGFloat cocoaY = primaryH - (bestCg.origin.y + bestCg.size.height);
-  *outCocoaRect = NSMakeRect(bestCg.origin.x, cocoaY, bestCg.size.width, bestCg.size.height);
+  _cachedWinFound = YES;
+  _cachedWinCocoaRect = NSMakeRect(bestCg.origin.x, cocoaY, bestCg.size.width, bestCg.size.height);
+  _cachedWinPid = bestPid;
+  _cachedWinId = bestWinId;
+  _cachedWinCg = bestCg;
+  _cachedPrimaryH = primaryH;
+
+  *outCocoaRect = _cachedWinCocoaRect;
   if (outPid) *outPid = bestPid;
   if (outWinId) *outWinId = bestWinId;
   if (outWinCg) *outWinCg = bestCg;
   if (outPrimaryH) *outPrimaryH = primaryH;
   if (outAgyFrontmost) *outAgyFrontmost = agyFront;
+  if (frontRectsCg) [frontRectsCg addObjectsFromArray:_cachedFrontRectsCg];
   return YES;
 }
 
@@ -1548,10 +1891,38 @@ static BOOL isAntigravityApp(NSRunningApplication *app) {
   }
 
   if (!_isDragging) {
-    BOOL axNow = AXIsProcessTrusted();
+    BOOL snapPermNow = [self hasPrecisionSnapPermission];
     NSRect composerRect = NSZeroRect;
-    BOOL hasExactComposer = ([_anchorPreset isEqualToString:@"above_input"] || [_anchorPreset isEqualToString:@"center"]) &&
-                            [self findComposerCocoaRectViaAXForPid:agyPid winCg:winCg primaryH:primaryH outRect:&composerRect];
+    BOOL wantInputAnchor = ([_anchorPreset isEqualToString:@"above_input"] || [_anchorPreset isEqualToString:@"center"]);
+    BOOL hasExactComposer = NO;
+
+    if (wantInputAnchor) {
+      // 1. Fast Window-Image 4-Side Composer Card Detector (works even when Electron disables renderer AX!)
+      double nowMs = [[NSDate date] timeIntervalSince1970] * 1000.0;
+      double imgScanInterval = agyFrontmost ? 280.0 : 650.0;
+      if (_hasCachedImgComposer && (nowMs - _lastImgScanMs < imgScanInterval)) {
+        composerRect = _cachedImgComposerRect;
+        hasExactComposer = YES;
+      } else if (nowMs - _lastImgScanMs >= imgScanInterval) {
+        _lastImgScanMs = nowMs;
+        CGRect cardCg = CGRectZero;
+        if (findComposerCardViaWindowImage(agyWinId, winCg, _auxPaneWidth, &_imgScanBuf, &_imgScanBufCap, &_prevDetectedPx, &cardCg)) {
+          CGFloat cy = primaryH - (cardCg.origin.y + cardCg.size.height);
+          composerRect = NSMakeRect(cardCg.origin.x, cy, cardCg.size.width, cardCg.size.height);
+          _cachedImgComposerRect = composerRect;
+          _hasCachedImgComposer = YES;
+          hasExactComposer = YES;
+        } else {
+          _hasCachedImgComposer = NO;
+        }
+      }
+      // 2. Fallback to AXUIElement if Screen Capture is not authorized yet
+      if (!hasExactComposer) {
+        hasExactComposer = [self findComposerCocoaRectViaAXForPid:agyPid winCg:winCg primaryH:primaryH outRect:&composerRect];
+      }
+    }
+    _lastAxMatched = hasExactComposer;
+    if (hasExactComposer) _lastMatchedComposerRect = composerRect;
 
     CGFloat leftSidebarEst = (winRect.size.width >= 1100.0) ? 250.0 : 0.0;
     CGFloat rightAuxW = (_auxPaneWidth > 80.0 && _auxPaneWidth < winRect.size.width - 320.0) ? _auxPaneWidth : 0.0;
@@ -1568,9 +1939,9 @@ static BOOL isAntigravityApp(NSRunningApplication *app) {
       newAvailW = fmin(780.0, chatW - 28.0);
     }
 
-    if (fabs(newAvailW - _availContainerWidth) >= 6.0 || axNow != _lastAxTrusted) {
+    if (fabs(newAvailW - _availContainerWidth) >= 6.0 || snapPermNow != _lastAxTrusted) {
       _availContainerWidth = newAvailW;
-      _lastAxTrusted = axNow;
+      _lastAxTrusted = snapPermNow;
       [self refreshCanvas];
     }
 
@@ -1699,7 +2070,7 @@ static BOOL isAntigravityApp(NSRunningApplication *app) {
   _canvas.detailLevel = [self detailLevelForStyle];
   _canvas.cardSurface = ![_surfaceStyle isEqualToString:@"seamless"];
   _canvas.dockedTabStyle = [_anchorPreset isEqualToString:@"above_input"];
-  _canvas.showAxPill = (!AXIsProcessTrusted() && !_hideAxHint);
+  _canvas.showAxPill = (![self hasPrecisionSnapPermission] && !_hideAxHint);
   _canvas.isRunning = (_isRunning && _startedAtMs > 0);
   _canvas.sparkValues = _recentTps ?: @[];
   _canvas.modelBadge = _shortModel.length ? _shortModel : @"Gemini";
@@ -1795,8 +2166,20 @@ static BOOL isAntigravityApp(NSRunningApplication *app) {
 
 - (void)onAnimTick {
   if (_appVisible && _isRunning && _startedAtMs > 0) {
-    _canvas.pulsePhase += 0.22;
-    [self refreshCanvas];
+    _canvas.pulsePhase += 0.30;
+    double nowMs = [[NSDate date] timeIntervalSince1970] * 1000.0 + _serverOffsetMs;
+    double elapsedSec = fmax(0.0, (nowMs - _startedAtMs) / 1000.0);
+    NSString *nextTimer = (elapsedSec < 60.0)
+        ? [NSString stringWithFormat:@"%.1fs", elapsedSec]
+        : [self fmtDurMs:elapsedSec * 1000.0];
+    // Width only changes when timer crosses 9.9s -> 10.0s or 59.9s -> 1m00s!
+    NSUInteger oldLen = (_canvas.liveTimerText ?: @"").length;
+    _canvas.liveTimerText = nextTimer;
+    if (nextTimer.length != oldLen) {
+      [self refreshCanvas];
+    } else {
+      [_canvas setNeedsDisplay:YES];
+    }
   }
 }
 
@@ -1809,8 +2192,13 @@ static BOOL isAntigravityApp(NSRunningApplication *app) {
   }
 
   _fetchInFlight = YES;
-  int axFlag = AXIsProcessTrusted() ? 1 : 0;
-  NSString *urlStr = [NSString stringWithFormat:@"http://127.0.0.1:%d/api/hud-data?axTrusted=%d", self.port, axFlag];
+  int axFlag = [self hasPrecisionSnapPermission] ? 1 : 0;
+  int axMatchFlag = _lastAxMatched ? 1 : 0;
+  int cw = (int)round(_lastMatchedComposerRect.size.width);
+  int cx = (int)round(_lastMatchedComposerRect.origin.x);
+  int cy = (int)round(_lastMatchedComposerRect.origin.y);
+  NSString *urlStr = [NSString stringWithFormat:@"http://127.0.0.1:%d/api/hud-data?axTrusted=%d&axMatched=%d&comp=%d,%d,%d",
+                                                self.port, axFlag, axMatchFlag, cx, cy, cw];
   NSURL *url = [NSURL URLWithString:urlStr];
   __weak typeof(self) weakSelf = self;
 
@@ -1997,6 +2385,41 @@ static int renderPreviewSheet(NSString *outPath) {
   return [png writeToFile:outPath atomically:YES] ? 0 : 1;
 }
 
+static int probeAntigravityAx(void) {
+  BOOL scOk = NO;
+  if (@available(macOS 10.15, *)) scOk = CGPreflightScreenCaptureAccess();
+  printf("AXIsProcessTrusted=%d ScreenCaptureAccess=%d\n", AXIsProcessTrusted() ? 1 : 0, scOk ? 1 : 0);
+
+  CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+  if (list) {
+    for (NSDictionary *w in (__bridge NSArray *)list) {
+      NSString *owner = (w[(id)kCGWindowOwnerName] ?: @"");
+      int layer = [w[(id)kCGWindowLayer] intValue];
+      if (layer == 0 && [owner.lowercaseString isEqualToString:@"antigravity"]) {
+        CGWindowID wid = (CGWindowID)[w[(id)kCGWindowNumber] unsignedIntValue];
+        CGRect wb = CGRectZero;
+        CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds], &wb);
+        uint8_t *buf = NULL;
+        size_t cap = 0;
+        CGRect card = CGRectZero;
+        CGRect prevPx = CGRectZero;
+        double t0 = [[NSDate date] timeIntervalSince1970] * 1000.0;
+        BOOL ok = findComposerCardViaWindowImage(wid, wb, 0, &buf, &cap, &prevPx, &card);
+        double dt = [[NSDate date] timeIntervalSince1970] * 1000.0 - t0;
+        double t1 = [[NSDate date] timeIntervalSince1970] * 1000.0;
+        BOOL ok2 = findComposerCardViaWindowImage(wid, wb, 0, &buf, &cap, &prevPx, &card);
+        double dt2 = [[NSDate date] timeIntervalSince1970] * 1000.0 - t1;
+        if (buf) free(buf);
+        printf("WindowImage scan winId=%u (%.0f,%.0f %.0fx%.0f): matched=%d/%d card=(%.0f,%.0f %.0fx%.0f) cold=%.2fms warm=%.2fms\n",
+               wid, wb.origin.x, wb.origin.y, wb.size.width, wb.size.height,
+               ok ? 1 : 0, ok2 ? 1 : 0, card.origin.x, card.origin.y, card.size.width, card.size.height, dt, dt2);
+      }
+    }
+    CFRelease(list);
+  }
+  return 0;
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     int port = 0;
@@ -2007,6 +2430,8 @@ int main(int argc, const char *argv[]) {
       NSString *arg = [NSString stringWithUTF8String:argv[i]];
       if ([arg isEqualToString:@"--preview"] && i + 1 < argc) {
         return renderPreviewSheet([NSString stringWithUTF8String:argv[++i]]);
+      } else if ([arg isEqualToString:@"--probe-ax"]) {
+        return probeAntigravityAx();
       } else if ([arg isEqualToString:@"--port"] && i + 1 < argc) {
         port = atoi(argv[++i]);
       } else if ([arg isEqualToString:@"--ppid"] && i + 1 < argc) {

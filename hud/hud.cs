@@ -113,6 +113,9 @@ internal static class Win32Native
     [DllImport("user32.dll")]
     public static extern uint GetDpiForWindow(IntPtr hwnd);
 
+    [DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+
     public static void EnableHighDpi()
     {
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); return; } catch { }
@@ -221,18 +224,18 @@ internal sealed class HudOverlayForm : Form
         MouseUp += OnCanvasMouseUp;
         MouseDoubleClick += delegate { ResetPosition(); };
 
-        _winTimer = new System.Windows.Forms.Timer { Interval = 80 };
+        _winTimer = new System.Windows.Forms.Timer { Interval = 100 };
         _winTimer.Tick += delegate { OnWindowTick(); };
 
-        _pollTimer = new System.Windows.Forms.Timer { Interval = 360 };
+        _pollTimer = new System.Windows.Forms.Timer { Interval = 380 };
         _pollTimer.Tick += delegate { OnPollTick(); };
 
-        _animTimer = new System.Windows.Forms.Timer { Interval = 75 };
+        _animTimer = new System.Windows.Forms.Timer { Interval = 120 };
         _animTimer.Tick += delegate
         {
             if (_hudShown && _isRunning && _startedAtMs > 0)
             {
-                _pulsePhase += 0.22;
+                _pulsePhase += 0.30;
                 RedrawLayered();
             }
         };
@@ -793,11 +796,164 @@ internal sealed class HudOverlayForm : Form
                         }
                     }
                 }
+                // Fallback when Electron disables renderer UIA: zero-permission GDI 4-side Composer Card pixel edge scan!
+                Rectangle bmpCardR;
+                if (FindComposerViaWindowBitmap(hwnd, winRect, out bmpCardR) && IsValidComposerRect(bmpCardR, winRect))
+                {
+                    lock (_uiaLock) { _uiaComposerRect = bmpCardR; _hasUiaComposer = true; }
+                    return;
+                }
                 lock (_uiaLock) { _hasUiaComposer = false; }
             }
             catch { }
             finally { _uiaBusy = false; }
         });
+    }
+
+    private static int RgbDiff(byte[] buf, int idxA, int idxB)
+    {
+        return Math.Abs(buf[idxA] - buf[idxB]) + Math.Abs(buf[idxA + 1] - buf[idxB + 1]) + Math.Abs(buf[idxA + 2] - buf[idxB + 2]);
+    }
+
+    private bool FindComposerViaWindowBitmap(IntPtr hwnd, Rectangle winRect, out Rectangle outScreenCard)
+    {
+        outScreenCard = Rectangle.Empty;
+        int W = winRect.Width;
+        int stripH = Math.Min((int)Math.Round(280 * _dpiScale), (int)Math.Round(winRect.Height * 0.36));
+        if (W < 400 || stripH < 80) return false;
+
+        try
+        {
+            // Render window via PW_RENDERFULLCONTENT (2) so even occluded windows or hidden HUD don't interfere!
+            using (Bitmap fullBmp = new Bitmap(W, winRect.Height, PixelFormat.Format32bppRgb))
+            {
+                using (Graphics gWin = Graphics.FromImage(fullBmp))
+                {
+                    IntPtr hdc = gWin.GetHdc();
+                    bool ok = Win32Native.PrintWindow(hwnd, hdc, 2);
+                    gWin.ReleaseHdc(hdc);
+                    if (!ok) return false;
+                }
+
+                Rectangle crop = new Rectangle(0, winRect.Height - stripH, W, stripH);
+                BitmapData bd = fullBmp.LockBits(crop, ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                try
+                {
+                    int stride = bd.Stride;
+                    byte[] buf = new byte[stride * stripH];
+                    Marshal.Copy(bd.Scan0, buf, 0, buf.Length);
+
+                    int maxSearchX = W - 8;
+                    if (_auxPaneWidth > 80f && _auxPaneWidth * _dpiScale < W - 300 * _dpiScale)
+                        maxSearchX = Math.Min(maxSearchX, (int)Math.Round(W - _auxPaneWidth * _dpiScale + 4));
+
+                    int minCardW = (int)Math.Round(220 * _dpiScale);
+                    int maxCardW = (int)Math.Round(960 * _dpiScale);
+                    int minCardH = (int)Math.Round(42 * _dpiScale);
+                    int padCorner = (int)Math.Round(16 * _dpiScale);
+                    int d2 = Math.Max(2, (int)Math.Round(2 * _dpiScale));
+                    int d3 = Math.Max(3, (int)Math.Round(3 * _dpiScale));
+
+                    double bestScore = -1e9;
+                    Rectangle bestPx = Rectangle.Empty;
+
+                    for (int y = d2 + 2; y < stripH - minCardH - d2; y++)
+                    {
+                        if (bestScore > 0 && Math.Abs(y - bestPx.Y) <= 2) continue;
+                        int runStart = -1, gap = 0;
+                        for (int x = 8; x <= maxSearchX; x += 4)
+                        {
+                            int cur = y * stride + x * 4;
+                            int abv = (y - d2) * stride + x * 4;
+                            int blw = (y + d2) * stride + x * 4;
+                            bool isEdge = RgbDiff(buf, cur, abv) >= 12 || RgbDiff(buf, blw, abv) >= 14;
+                            if (isEdge) { if (runStart < 0) runStart = x; gap = 0; }
+                            else if (runStart >= 0)
+                            {
+                                gap += 4;
+                                if (gap > (int)Math.Round(8 * _dpiScale) || x + 4 > maxSearchX)
+                                {
+                                    int runEnd = x - gap;
+                                    int runW = runEnd - runStart;
+                                    if (runW >= minCardW - padCorner * 2 && runW <= maxCardW)
+                                    {
+                                        int sy1 = y + (int)Math.Round(12 * _dpiScale);
+                                        int sy2 = Math.Min(stripH - 6, y + (int)Math.Round(40 * _dpiScale));
+                                        if (sy2 > sy1 + 8)
+                                        {
+                                            int bestXL = -1, bestLH = 0;
+                                            for (int cx = Math.Max(d3 + 2, runStart - padCorner - 4); cx <= Math.Min(maxSearchX - 20, runStart + 8); cx++)
+                                            {
+                                                int h = 0;
+                                                for (int sy = sy1; sy <= sy2; sy += 2)
+                                                {
+                                                    int pc = sy * stride + cx * 4, pl = sy * stride + (cx - d3) * 4, pr = sy * stride + (cx + d3) * 4;
+                                                    if (RgbDiff(buf, pc, pl) >= 12 || RgbDiff(buf, pr, pl) >= 14) h++;
+                                                }
+                                                if (h > bestLH) { bestLH = h; bestXL = cx; }
+                                            }
+                                            int bestXR = -1, bestRH = 0;
+                                            for (int cx = Math.Min(maxSearchX - d3 - 1, runEnd + padCorner + 4); cx >= Math.Max(bestXL + minCardW, runEnd - 8); cx--)
+                                            {
+                                                int h = 0;
+                                                for (int sy = sy1; sy <= sy2; sy += 2)
+                                                {
+                                                    int pc = sy * stride + cx * 4, pr = sy * stride + (cx + d3) * 4, pl = sy * stride + (cx - d3) * 4;
+                                                    if (RgbDiff(buf, pc, pr) >= 12 || RgbDiff(buf, pl, pr) >= 14) h++;
+                                                }
+                                                if (h > bestRH) { bestRH = h; bestXR = cx; }
+                                            }
+                                            int sideSamples = (sy2 - sy1) / 2 + 1;
+                                            if (bestXL > 0 && bestXR > bestXL + minCardW && (bestXR - bestXL) <= maxCardW &&
+                                                bestLH >= (int)(sideSamples * 0.65) && bestRH >= (int)(sideSamples * 0.65))
+                                            {
+                                                int bestYB = -1; double bestBR = 0;
+                                                int bx1 = bestXL + padCorner, bx2 = bestXR - padCorner;
+                                                int bSamples = (bx2 - bx1) / 6 + 1;
+                                                if (bSamples >= 10)
+                                                {
+                                                    for (int by = stripH - d2 - 2; by >= y + minCardH; by--)
+                                                    {
+                                                        int bh = 0;
+                                                        for (int bx = bx1; bx <= bx2; bx += 6)
+                                                        {
+                                                            int pb = by * stride + bx * 4, po = (by + d2) * stride + bx * 4, pi = (by - d2) * stride + bx * 4;
+                                                            if (RgbDiff(buf, pb, po) >= 12 || RgbDiff(buf, pi, po) >= 14) bh++;
+                                                        }
+                                                        double r = (double)bh / bSamples;
+                                                        if (r >= 0.72 && r > bestBR) { bestBR = r; bestYB = by; if (r >= 0.90) break; }
+                                                    }
+                                                }
+                                                if (bestYB > 0)
+                                                {
+                                                    int midY = (y + bestYB) / 2;
+                                                    int mDiff = RgbDiff(buf, midY * stride + Math.Max(1, bestXL - d3 - 2) * 4, midY * stride + Math.Min(W - 2, bestXR + d3 + 2) * 4);
+                                                    double distBot = (stripH - bestYB) / _dpiScale;
+                                                    if (mDiff <= 28 && distBot >= 4.0 && distBot <= 72.0)
+                                                    {
+                                                        double sc = 1000.0 + bestBR * 200.0 - Math.Abs(distBot - 20.0) * 3.0 + Math.Min(220.0, ((bestXR - bestXL) / _dpiScale) * 0.25) - mDiff * 2.0;
+                                                        if (sc > bestScore) { bestScore = sc; bestPx = new Rectangle(bestXL, y, bestXR - bestXL, bestYB - y); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    runStart = -1; gap = 0;
+                                }
+                            }
+                        }
+                    }
+                    if (bestScore > 0)
+                    {
+                        outScreenCard = new Rectangle(winRect.Left + bestPx.X, winRect.Bottom - stripH + bestPx.Y, bestPx.Width, bestPx.Height);
+                        return true;
+                    }
+                }
+                finally { fullBmp.UnlockBits(bd); }
+            }
+        }
+        catch { }
+        return false;
     }
 
     private void OnWindowTick()

@@ -225,27 +225,35 @@ function extractStepsForConversation(convId) {
     let tokPerSec = null;
     let exact = false;
 
+    // Scan all tool steps belonging to this PLANNER_RESPONSE: the last tool step's created_at marks end of LLM stream.
+    let firstToolMs = NaN;
+    let maxToolMs = NaN;
+    if (hasToolCalls) {
+      for (let k = i + 1; k < entries.length; k++) {
+        const st = entries[k];
+        if (!st || st.type === 'USER_INPUT' || st.type === 'PLANNER_RESPONSE') break;
+        if (st.type === 'SYSTEM_MESSAGE') continue;
+        const cms = parseIsoMs(st.created_at);
+        if (Number.isFinite(cms)) {
+          if (!Number.isFinite(firstToolMs) || cms < firstToolMs) firstToolMs = cms;
+          if (!Number.isFinite(maxToolMs) || cms > maxToolMs) maxToolMs = cms;
+        }
+      }
+    }
+    const streamSpanMs =
+      Number.isFinite(maxToolMs) && Number.isFinite(createdMs) && maxToolMs > createdMs && maxToolMs - createdMs <= 900_000
+        ? maxToolMs - createdMs
+        : NaN;
+
     if (h && Number.isFinite(h.duration_ms) && h.duration_ms > 0) {
-      durationMs = h.duration_ms;
+      // Heal historical multi-tool steps where pre-fix hook stopped at the 1st streamed tool instead of the last tool.
+      durationMs = Number.isFinite(streamSpanMs) && streamSpanMs > h.duration_ms + 1500 ? streamSpanMs : h.duration_ms;
       tokPerSec = outTok > 0 ? outTok / (durationMs / 1000) : 0;
       exact = true;
-    } else if (hasToolCalls) {
-      // Fallback estimate for pre-plugin tool-calling steps using first tool step's created_at.
-      const next = entries[i + 1];
-      const nextMs = parseIsoMs(next?.created_at);
-      if (
-        next &&
-        next.type !== 'USER_INPUT' &&
-        next.type !== 'PLANNER_RESPONSE' &&
-        Number.isFinite(createdMs) &&
-        Number.isFinite(nextMs) &&
-        nextMs > createdMs &&
-        nextMs - createdMs <= 600_000
-      ) {
-        durationMs = nextMs - createdMs;
-        tokPerSec = outTok > 0 ? outTok / (durationMs / 1000) : 0;
-        exact = false;
-      }
+    } else if (hasToolCalls && Number.isFinite(streamSpanMs) && streamSpanMs > 0) {
+      durationMs = streamSpanMs;
+      tokPerSec = outTok > 0 ? outTok / (durationMs / 1000) : 0;
+      exact = false;
     }
 
     merged.push({
@@ -534,11 +542,19 @@ app.api(
     }
 
     const agg = aggregateMetrics(res.steps);
+    const lastStep = res.steps[res.steps.length - 1] || null;
+    const contextTokens = lastStep ? (lastStep.input_tokens || 0) + (lastStep.cache_read_tokens || 0) : 0;
+    const contextLimit = contextTokens > 1_048_576 ? 2_000_000 : 1_000_000;
+    const contextPct = contextTokens > 0 ? Math.min(100, Math.round((contextTokens / contextLimit) * 100)) : 0;
+    const todayTotals = getTodayTotalsCached();
     return {
       scope: 'current',
       conversationId: targetConv,
       serverNow: Date.now(),
       live: res.live,
+      contextTokens,
+      contextPct,
+      todayOutputTokens: todayTotals.todayOutput || 0,
       ...agg,
       steps: res.steps.slice(-60),
       etag,
@@ -704,12 +720,19 @@ function resolveActiveConversationForHud() {
 }
 
 let hudAxTrusted = false;
+let hudAxDiag = { matched: false, comp: '' };
 
 app.api(
   '/api/hud-data',
   (data) => {
     if (data?.axTrusted !== undefined) {
       hudAxTrusted = data.axTrusted === '1' || data.axTrusted === 'true' || data.axTrusted === true;
+    }
+    if (data?.axMatched !== undefined) {
+      hudAxDiag = {
+        matched: data.axMatched === '1' || data.axMatched === 'true',
+        comp: typeof data.comp === 'string' ? data.comp : '',
+      };
     }
     const cfg = readHudConfig();
     const convId = resolveActiveConversationForHud();
@@ -815,7 +838,7 @@ app.api(
   'GET'
 );
 
-app.api('/api/settings', () => ({ ...readHudConfig(), axTrusted: hudAxTrusted }), 'GET');
+app.api('/api/settings', () => ({ ...readHudConfig(), axTrusted: hudAxTrusted, axDiag: hudAxDiag }), 'GET');
 
 app.api(
   '/api/focus-conv',

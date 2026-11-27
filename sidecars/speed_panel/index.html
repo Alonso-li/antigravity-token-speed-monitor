@@ -90,9 +90,27 @@
         <div class="hud-ctrl-row sub-row">
           <div class="hud-ctrl-info">
             <div class="hud-ctrl-title">左右分栏像素级自适应吸附</div>
-            <div class="hud-ctrl-desc" id="ax-status-desc">授权 macOS 辅助功能后，开关左右任意侧栏或调整宽度均 1px 实时贴合输入框</div>
+            <div class="hud-ctrl-desc" id="ax-status-desc">识别 Antigravity 输入框实时四边像素边界，开关任意左右分栏均 1px 贴合</div>
           </div>
           <button type="button" id="btn-prompt-ax" class="mini-btn">授权开启</button>
+        </div>
+        <div class="hud-ctrl-row sub-row">
+          <div class="hud-ctrl-info">
+            <div class="hud-ctrl-title">HUD 信息密度与字号</div>
+            <div class="hud-ctrl-desc">窄分栏时会自动降级防溢出，也可在此手动指定偏好</div>
+          </div>
+          <div class="hud-ctrl-actions">
+            <select id="sel-hud-style" class="mini-select" aria-label="HUD 信息密度">
+              <option value="pro">全量专业版</option>
+              <option value="standard">标准精简版</option>
+              <option value="minimal">极简版</option>
+            </select>
+            <select id="sel-hud-size" class="mini-select" aria-label="HUD 字号">
+              <option value="small">小号</option>
+              <option value="medium" selected>标准</option>
+              <option value="large">大号</option>
+            </select>
+          </div>
         </div>
         <div class="hud-ctrl-row sub-row">
           <div class="hud-ctrl-info">
@@ -100,6 +118,21 @@
             <div class="hud-ctrl-desc">每轮回复后附加可折叠的 System Message 统计存档</div>
           </div>
           <button type="button" id="btn-toggle-chat" class="toggle-pill on" aria-pressed="true">已开启</button>
+        </div>
+      </section>
+
+      <!-- Context & Today Bar -->
+      <section class="card context-card" id="context-card">
+        <div class="ctx-top">
+          <span class="stat-label" style="margin:0">当前会话上下文窗口占用</span>
+          <span class="ctx-readout" id="ctx-readout">—</span>
+        </div>
+        <div class="ctx-track">
+          <div class="ctx-fill" id="ctx-fill" style="width: 0%"></div>
+        </div>
+        <div class="ctx-foot">
+          <span id="ctx-hint">基于最近一步输入 + 缓存读取 Token</span>
+          <span id="today-out" class="today-badge">今日总输出 —</span>
         </div>
       </section>
 

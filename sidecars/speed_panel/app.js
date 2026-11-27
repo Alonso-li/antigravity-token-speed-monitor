@@ -409,6 +409,19 @@
     $('stat-dur').textContent = fmtDur(sum.totalDurationMs);
     $('stat-timed').textContent = `已计时 ${sum.timedStepCount || 0} 步`;
 
+    const ctxCard = $('context-card');
+    if (ctxCard) {
+      const ctxTok = Number(data.contextTokens) || 0;
+      const ctxPct = Number(data.contextPct) || 0;
+      $('ctx-readout').textContent = ctxTok > 0 ? `${fmtTokens(ctxTok)} (${ctxPct}%)` : '—';
+      const fill = $('ctx-fill');
+      fill.style.width = `${Math.min(100, Math.max(ctxTok > 0 ? 3 : 0, ctxPct))}%`;
+      fill.classList.toggle('warn', ctxPct >= 55 && ctxPct < 80);
+      fill.classList.toggle('danger', ctxPct >= 80);
+      const todayOut = Number(data.todayOutputTokens) || 0;
+      $('today-out').textContent = todayOut > 0 ? `今日 ↑${fmtTokens(todayOut)}` : '今日 ↑0';
+    }
+
     renderChart(data.steps, sum.avgTps || 0);
     renderModels(data.models);
     renderSteps(data.steps);
@@ -485,10 +498,14 @@
       btnAx.textContent = axTrusted ? '✓ 已激活' : '授权开启';
       btnAx.disabled = axTrusted;
     }
+    const selStyle = $('sel-hud-style');
+    const selSize = $('sel-hud-size');
+    if (selStyle && cfg.hudStyle) selStyle.value = cfg.hudStyle;
+    if (selSize && cfg.sizeMode) selSize.value = cfg.sizeMode;
     if (axDesc) {
       axDesc.textContent = axTrusted
-        ? '已启用 macOS 像素级输入框追踪：开关左右侧栏、拖拽分栏或多行输入均实时贴合'
-        : '点击右侧按钮（或速度条上的提示胶囊）在「系统设置 → 隐私与安全性 → 辅助功能」勾选 TokenSpeedHUD';
+        ? '已启用原生像素级输入框追踪：开关左右侧栏、分屏并排或多行输入均 1px 实时贴合'
+        : '点击右侧按钮（或速度条提示胶囊）在「系统设置 → 隐私与安全性 → 屏幕录制」勾选 TokenSpeedHUD 以识别输入框边界';
     }
   }
 
@@ -525,6 +542,14 @@
 
   $('btn-prompt-ax')?.addEventListener('click', () => {
     updateSettings({ promptAx: 'true', hideAxHint: 'false' });
+  });
+
+  $('sel-hud-style')?.addEventListener('change', (e) => {
+    updateSettings({ hudStyle: e.target.value });
+  });
+
+  $('sel-hud-size')?.addEventListener('change', (e) => {
+    updateSettings({ sizeMode: e.target.value });
   });
 
   function notifyFocusConv() {
