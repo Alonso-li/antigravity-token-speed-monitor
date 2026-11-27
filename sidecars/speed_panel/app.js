@@ -422,6 +422,9 @@
       q.set('scope', state.scope);
       const cid = currentConv();
       if (cid) q.set('conversationId', cid);
+      if (document.visibilityState === 'visible' && window.innerWidth > 60) {
+        q.set('auxWidth', String(Math.round(window.innerWidth)));
+      }
       if (state.etag) q.set('etag', state.etag);
 
       const res = await f(`/api/metrics?${q.toString()}`, { method: 'GET' });
@@ -462,8 +465,11 @@
   function applySettingsUi(cfg) {
     const hudOn = cfg.hudEnabled !== false;
     const chatOn = cfg.chatSummaryEnabled !== false;
+    const axTrusted = cfg.axTrusted === true;
     const btnHud = $('btn-toggle-hud');
     const btnChat = $('btn-toggle-chat');
+    const btnAx = $('btn-prompt-ax');
+    const axDesc = $('ax-status-desc');
     if (btnHud) {
       btnHud.classList.toggle('on', hudOn);
       btnHud.setAttribute('aria-pressed', String(hudOn));
@@ -473,6 +479,16 @@
       btnChat.classList.toggle('on', chatOn);
       btnChat.setAttribute('aria-pressed', String(chatOn));
       btnChat.textContent = chatOn ? '已开启' : '已关闭';
+    }
+    if (btnAx) {
+      btnAx.classList.toggle('on', axTrusted);
+      btnAx.textContent = axTrusted ? '✓ 已激活' : '授权开启';
+      btnAx.disabled = axTrusted;
+    }
+    if (axDesc) {
+      axDesc.textContent = axTrusted
+        ? '已启用 macOS 像素级输入框追踪：开关左右侧栏、拖拽分栏或多行输入均实时贴合'
+        : '点击右侧按钮（或速度条上的提示胶囊）在「系统设置 → 隐私与安全性 → 辅助功能」勾选 TokenSpeedHUD';
     }
   }
 
@@ -507,6 +523,10 @@
     updateSettings({ resetPosition: 'true', hudEnabled: 'true' });
   });
 
+  $('btn-prompt-ax')?.addEventListener('click', () => {
+    updateSettings({ promptAx: 'true', hideAxHint: 'false' });
+  });
+
   function notifyFocusConv() {
     const cid = currentConv();
     if (!cid) return;
@@ -514,14 +534,28 @@
     f(`/api/focus-conv?conversationId=${encodeURIComponent(cid)}`, { method: 'GET' }).catch(() => {});
   }
 
+  function reportPaneWidth() {
+    const f = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
+    const w = document.visibilityState === 'visible' ? Math.round(window.innerWidth || 0) : 0;
+    f(`/api/pane-layout?auxWidth=${w}`, { method: 'GET' }).catch(() => {});
+  }
+
   window.addEventListener('focus', notifyFocusConv);
+  window.addEventListener('resize', reportPaneWidth);
+  window.addEventListener('pagehide', () => {
+    const f = window.sidecar?.fetch ? window.sidecar.fetch.bind(window.sidecar) : fetch;
+    f('/api/pane-layout?auxWidth=0', { method: 'GET' }).catch(() => {});
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') notifyFocusConv();
+    reportPaneWidth();
   });
 
   initGauge();
   notifyFocusConv();
+  reportPaneWidth();
   loadSettings();
   fetchMetrics();
   setInterval(fetchMetrics, POLL_MS);
+  setInterval(loadSettings, 2500);
 })();

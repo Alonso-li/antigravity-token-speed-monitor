@@ -10,6 +10,7 @@ Real-time token generation speed (`tok/s`), live context window meter, prompt ca
 
 - **Native macOS Retina 2x Composer HUD (`TokenSpeedHUD.app`)**
   - Docks cleanly onto the top edge of the Antigravity chat input box (light & dark themes auto-synced).
+  - **Adaptive Input-Box Snapping & Auto-Fit Width**: Tracks the live bounding box of Antigravity's chat input box (`AXUIElement` 1px precision once granted macOS Accessibility via 1-click prompt) so opening/closing the Left Sidebar, opening/closing/resizing any Right Pane (Browser, Terminal, Files, Sidecar), or typing multi-line prompts keeps the HUD centered and flush on the input box's top border. Automatically steps down `Pro → Standard → Minimal` when narrow split panes shrink available width.
   - **Live Pro Telemetry**: Real-time elapsed stopwatch, active step & tool name (`run_command`, `edit_file`, etc.), current turn `tok/s`, peak `tok/s`, 10-step sparkline, color-coded **Context Window Progress Bar** (`Green < 55%`, `Amber 55–79%`, `Red >= 80%`), Prompt Cache Hit `%`, Turn & Today's total output tokens, and active model tier.
   - **Multi-Session & Multi-Window Aware**: Switches metrics automatically within `0.3s` when clicking between conversations or focusing different Antigravity windows; ignores noisy background steps from unfocused windows.
   - **Free Drag & Right-Click Customization**: Drag anywhere to fine-tune alignment, double-click to reset, or right-click to switch between **Pro / Standard / Minimal** layouts and **3 font sizes (`12pt` / `13.5pt` / `15.5pt`)**.

@@ -1,3 +1,4 @@
+#import <ApplicationServices/ApplicationServices.h>
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include <math.h>
@@ -34,9 +35,11 @@ static const CGFloat kPadY = 2.0;
 @property (nonatomic, copy) NSString *todayOutText;  // e.g. "今日 ↑312k"
 @property (nonatomic, copy) NSString *modelBadge;    // e.g. "Carbon·H"
 @property (nonatomic, assign) double latestTps;
+@property (nonatomic, assign) BOOL showAxPill;
 
 @property (nonatomic, copy) void (^onDragDelta)(CGFloat dx, CGFloat dy, BOOL ended);
 @property (nonatomic, copy) void (^onDoubleClick)(void);
+@property (nonatomic, copy) void (^onRequestAx)(void);
 @property (nonatomic, copy) NSMenu *(^menuProvider)(void);
 
 - (CGFloat)barHeight;
@@ -48,6 +51,7 @@ static const CGFloat kPadY = 2.0;
   NSPoint _lastScreenPt;
   BOOL _dragging;
   NSTrackingArea *_trackingArea;
+  NSRect _axActionRect;
 }
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
@@ -114,6 +118,13 @@ static const CGFloat kPadY = 2.0;
 }
 
 - (void)mouseDown:(NSEvent *)event {
+  if (self.showAxPill && !NSIsEmptyRect(_axActionRect)) {
+    NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    if (NSPointInRect(pt, _axActionRect)) {
+      if (self.onRequestAx) self.onRequestAx();
+      return;
+    }
+  }
   if (event.clickCount >= 2) {
     if (self.onDoubleClick) self.onDoubleClick();
     return;
@@ -425,6 +436,14 @@ static const CGFloat kPadY = 2.0;
     }
   }
 
+  if (self.showAxPill) {
+    NSDictionary *pa = @{
+      NSFontAttributeName : [NSFont systemFontOfSize:round(11.0 * s * 2.0) * 0.5 weight:NSFontWeightSemibold],
+    };
+    w += [self dividerAdvance];
+    w += ceil([@"🎯 開啟分欄吸附" sizeWithAttributes:pa].width) + round(12.0 * s);
+  }
+
   w += round(9.0 * s) + 7.0 + round(8.0 * s); // right drag grip + pad
   return ceil(w);
 }
@@ -654,6 +673,30 @@ static const CGFloat kPadY = 2.0;
     }
   }
 
+  // Optional 1-Click Accessibility Auto-Snap Activation Pill (auto-disappears once trusted)
+  if (self.showAxPill) {
+    x += [self drawDividerAtX:x midY:midY];
+    NSString *pLabel = @"🎯 開啟分欄吸附";
+    NSDictionary *pa = @{
+      NSFontAttributeName : [NSFont systemFontOfSize:round(11.0 * s * 2.0) * 0.5 weight:NSFontWeightSemibold],
+      NSForegroundColorAttributeName : [self accentAmber],
+    };
+    NSSize ps = [pLabel sizeWithAttributes:pa];
+    CGFloat pw = ceil(ps.width) + round(12.0 * s);
+    CGFloat ph = round(19.5 * s);
+    NSRect pr = NSMakeRect(round(x), round(midY - ph * 0.5), pw, ph);
+    [[[self accentAmber] colorWithAlphaComponent:(self.isDark ? 0.16 : 0.12)] setFill];
+    NSBezierPath *pp = [NSBezierPath bezierPathWithRoundedRect:pr xRadius:round(5.0 * s) yRadius:round(5.0 * s)];
+    [pp fill];
+    [[[self accentAmber] colorWithAlphaComponent:(self.isDark ? 0.48 : 0.42)] setStroke];
+    pp.lineWidth = 1.0;
+    [pp stroke];
+    [self drawText:pLabel x:(pr.origin.x + round(6.0 * s)) midY:midY attrs:pa];
+    _axActionRect = NSInsetRect(pr, -3.0, -4.0);
+  } else {
+    _axActionRect = NSZeroRect;
+  }
+
   // Right Drag Grip
   [self drawDragGripAtX:(NSMaxX(barRect) - round(8.0 * s) - 5.5) midY:midY];
 }
@@ -671,8 +714,13 @@ static const CGFloat kPadY = 2.0;
 
   CGFloat _offsetX;
   CGFloat _offsetY;
+  CGFloat _auxPaneWidth;
+  CGFloat _availContainerWidth;
   NSInteger _lastResetSeq;
+  NSInteger _lastPromptAxSeq;
   BOOL _hudEnabled;
+  BOOL _hideAxHint;
+  BOOL _lastAxTrusted;
   NSString *_themeMode;
   NSString *_hostTheme;
   NSString *_hudStyle; // pro | standard | minimal
@@ -680,6 +728,14 @@ static const CGFloat kPadY = 2.0;
   NSString *_sizeMode;
   NSString *_anchorPreset;
   BOOL _isDragging;
+
+  // Accessibility live composer tracking cache
+  AXUIElementRef _axApp;
+  pid_t _axAppPid;
+  AXUIElementRef _cachedWinElem;
+  AXUIElementRef _cachedInputElem;
+  AXUIElementRef _cachedCardElem;
+  double _lastAxTreeScanMs;
 
   // Metrics state
   BOOL _isRunning;
@@ -718,6 +774,9 @@ static const CGFloat kPadY = 2.0;
   _sizeMode = @"medium";
   _anchorPreset = @"above_input";
   _lastResetSeq = -1;
+  _lastPromptAxSeq = -1;
+  _availContainerWidth = 0;
+  _lastAxTrusted = AXIsProcessTrusted();
   [self loadLocalConfig];
 
   NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
@@ -727,7 +786,7 @@ static const CGFloat kPadY = 2.0;
 
   [self setupWindow];
 
-  [NSTimer scheduledTimerWithTimeInterval:0.20 target:self selector:@selector(onWindowTick) userInfo:nil repeats:YES];
+  [NSTimer scheduledTimerWithTimeInterval:0.08 target:self selector:@selector(onWindowTick) userInfo:nil repeats:YES];
   [NSTimer scheduledTimerWithTimeInterval:0.35 target:self selector:@selector(onPollTick) userInfo:nil repeats:YES];
   [NSTimer scheduledTimerWithTimeInterval:0.07 target:self selector:@selector(onAnimTick) userInfo:nil repeats:YES];
 
@@ -744,6 +803,7 @@ static const CGFloat kPadY = 2.0;
   if (json[@"offsetX"]) _offsetX = [json[@"offsetX"] doubleValue];
   if (json[@"offsetY"]) _offsetY = [json[@"offsetY"] doubleValue];
   if (json[@"hudEnabled"] != nil) _hudEnabled = [json[@"hudEnabled"] boolValue];
+  if (json[@"hideAxHint"] != nil) _hideAxHint = [json[@"hideAxHint"] boolValue];
   if ([json[@"themeMode"] isKindOfClass:[NSString class]]) _themeMode = json[@"themeMode"];
   if ([json[@"hostTheme"] isKindOfClass:[NSString class]]) _hostTheme = json[@"hostTheme"];
   if ([json[@"hudStyle"] isKindOfClass:[NSString class]]) _hudStyle = json[@"hudStyle"];
@@ -751,6 +811,7 @@ static const CGFloat kPadY = 2.0;
   if ([json[@"sizeMode"] isKindOfClass:[NSString class]]) _sizeMode = json[@"sizeMode"];
   if ([json[@"anchorPreset"] isKindOfClass:[NSString class]]) _anchorPreset = json[@"anchorPreset"];
   if (json[@"resetSeq"] != nil) _lastResetSeq = [json[@"resetSeq"] integerValue];
+  if (json[@"promptAxSeq"] != nil) _lastPromptAxSeq = [json[@"promptAxSeq"] integerValue];
 }
 
 - (void)saveConfigPatch:(NSDictionary *)patch {
@@ -791,6 +852,23 @@ static const CGFloat kPadY = 2.0;
 
 - (NSMenu *)buildContextMenu {
   NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Token Speed"];
+
+  BOOL axTrusted = AXIsProcessTrusted();
+  if (axTrusted) {
+    NSMenuItem *axOk = [[NSMenuItem alloc] initWithTitle:@"✓ 左右側欄像素級自動吸附：已啟用" action:nil keyEquivalent:@""];
+    axOk.enabled = NO;
+    [menu addItem:axOk];
+  } else {
+    NSMenuItem *axPrompt = [[NSMenuItem alloc] initWithTitle:@"🎯 開啟「左右側欄自適應精準吸附」（授權輔助使用）" action:@selector(requestAxPermissionAction) keyEquivalent:@""];
+    axPrompt.target = self;
+    [menu addItem:axPrompt];
+    NSMenuItem *toggleHint = [[NSMenuItem alloc] initWithTitle:(_hideAxHint ? @"顯示條內「開啟分欄吸附」提示按鈕" : @"隱藏條內「開啟分欄吸附」提示按鈕")
+                                                         action:@selector(toggleAxHintAction)
+                                                  keyEquivalent:@""];
+    toggleHint.target = self;
+    [menu addItem:toggleHint];
+  }
+  [menu addItem:[NSMenuItem separatorItem]];
 
   NSMenuItem *sPro = [[NSMenuItem alloc] initWithTitle:@"資訊：全量專業版（速度+峰值+上下文進度條+緩存+今日+模型）" action:@selector(setStylePro) keyEquivalent:@""];
   sPro.target = self;
@@ -877,6 +955,25 @@ static const CGFloat kPadY = 2.0;
 - (void)setSurfaceCard { _surfaceStyle = @"card"; [self saveConfigPatch:@{@"surfaceStyle": @"card"}]; [self refreshCanvas]; }
 - (void)setSurfaceSeamless { _surfaceStyle = @"seamless"; [self saveConfigPatch:@{@"surfaceStyle": @"seamless"}]; [self refreshCanvas]; }
 
+- (void)requestAxPermissionAction {
+  NSDictionary *opts = @{(__bridge id)kAXTrustedCheckOptionPrompt : @YES};
+  BOOL trusted = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+  if (!trusted) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+      if (!AXIsProcessTrusted()) {
+        NSURL *u = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+        if (u) [NSWorkspace.sharedWorkspace openURL:u];
+      }
+    });
+  }
+}
+
+- (void)toggleAxHintAction {
+  _hideAxHint = !_hideAxHint;
+  [self saveConfigPatch:@{@"hideAxHint" : @(_hideAxHint)}];
+  [self refreshCanvas];
+}
+
 - (void)resetPositionAction {
   _offsetX = 0;
   _offsetY = 0;
@@ -930,13 +1027,377 @@ static const CGFloat kPadY = 2.0;
     }
   };
   _canvas.onDoubleClick = ^{ [weakSelf resetPositionAction]; };
+  _canvas.onRequestAx = ^{ [weakSelf requestAxPermissionAction]; };
   _canvas.menuProvider = ^NSMenu * { return [weakSelf buildContextMenu]; };
 
   _panel.contentView = _canvas;
   [self refreshCanvas];
 }
 
-- (BOOL)findActiveAntigravityBounds:(NSRect *)outCocoaRect {
+static BOOL axReadCgRect(AXUIElementRef elem, CGRect *outRect) {
+  if (!elem) return NO;
+  CFTypeRef posVal = NULL;
+  CFTypeRef sizeVal = NULL;
+  CGPoint pt = CGPointZero;
+  CGSize sz = CGSizeZero;
+  BOOL ok = NO;
+  if (AXUIElementCopyAttributeValue(elem, kAXPositionAttribute, &posVal) == kAXErrorSuccess && posVal) {
+    if (CFGetTypeID(posVal) == AXValueGetTypeID() && AXValueGetValue((AXValueRef)posVal, kAXValueCGPointType, &pt)) {
+      if (AXUIElementCopyAttributeValue(elem, kAXSizeAttribute, &sizeVal) == kAXErrorSuccess && sizeVal) {
+        if (CFGetTypeID(sizeVal) == AXValueGetTypeID() && AXValueGetValue((AXValueRef)sizeVal, kAXValueCGSizeType, &sz)) {
+          *outRect = CGRectMake(pt.x, pt.y, sz.width, sz.height);
+          ok = YES;
+        }
+      }
+    }
+  }
+  if (posVal) CFRelease(posVal);
+  if (sizeVal) CFRelease(sizeVal);
+  return ok;
+}
+
+static NSString *axReadStringAttr(AXUIElementRef elem, CFStringRef attr) {
+  if (!elem) return @"";
+  CFTypeRef val = NULL;
+  NSString *res = @"";
+  if (AXUIElementCopyAttributeValue(elem, attr, &val) == kAXErrorSuccess && val) {
+    if (CFGetTypeID(val) == CFStringGetTypeID()) {
+      res = [(__bridge NSString *)val copy];
+    }
+    CFRelease(val);
+  }
+  return res;
+}
+
+static BOOL axReadBoolAttr(AXUIElementRef elem, CFStringRef attr) {
+  if (!elem) return NO;
+  CFTypeRef val = NULL;
+  BOOL res = NO;
+  if (AXUIElementCopyAttributeValue(elem, attr, &val) == kAXErrorSuccess && val) {
+    if (CFGetTypeID(val) == CFBooleanGetTypeID()) {
+      res = CFBooleanGetValue((CFBooleanRef)val);
+    }
+    CFRelease(val);
+  }
+  return res;
+}
+
+static CGRect expandToComposerCardCg(AXUIElementRef inputElem,
+                                     CGRect inputCg,
+                                     CGRect winCg,
+                                     AXUIElementRef *outCardElem) {
+  CGRect baseRect = inputCg;
+  CGRect best = inputCg;
+  AXUIElementRef bestCard = (AXUIElementRef)CFRetain(inputElem);
+  AXUIElementRef cur = (AXUIElementRef)CFRetain(inputElem);
+  CGFloat maxCardH = fmin(400.0, winCg.size.height * 0.46);
+
+  for (int step = 0; step < 6; step++) {
+    CFTypeRef parentRef = NULL;
+    if (AXUIElementCopyAttributeValue(cur, kAXParentAttribute, &parentRef) != kAXErrorSuccess || !parentRef) {
+      CFRelease(cur);
+      break;
+    }
+    CFRelease(cur);
+    if (CFGetTypeID(parentRef) != AXUIElementGetTypeID()) {
+      CFRelease(parentRef);
+      break;
+    }
+    cur = (AXUIElementRef)parentRef;
+    CGRect pRect = CGRectZero;
+    if (!axReadCgRect(cur, &pRect)) continue;
+    if (pRect.size.width < 10.0 || pRect.size.height < 10.0) continue;
+
+    // If inputElem was a tiny 1px Monaco hidden textarea, latch onto its outer editor box first.
+    if (baseRect.size.width < 160.0) {
+      if (pRect.size.width >= 180.0 &&
+          pRect.size.width <= winCg.size.width - 16.0 &&
+          pRect.size.height >= 24.0 &&
+          pRect.size.height <= maxCardH) {
+        baseRect = pRect;
+        best = pRect;
+        CFRelease(bestCard);
+        bestCard = (AXUIElementRef)CFRetain(cur);
+      }
+      continue;
+    }
+
+    if (pRect.size.height > maxCardH || pRect.size.height > baseRect.size.height + 150.0) {
+      CFRelease(cur);
+      break;
+    }
+
+    BOOL alreadyHasToolbar = (best.size.height >= baseRect.size.height + 28.0);
+    CGFloat widthJump = pRect.size.width - best.size.width;
+    CGFloat topJump = best.origin.y - pRect.origin.y;
+
+    // Stop before climbing out of the bordered Composer Card into a full-column outer footer wrapper!
+    if (alreadyHasToolbar && (widthJump > 36.0 || topJump > 22.0)) {
+      CFRelease(cur);
+      break;
+    }
+    if (pRect.size.width >= best.size.width - 4.0 &&
+        pRect.size.width <= baseRect.size.width + 130.0 &&
+        pRect.size.width <= winCg.size.width - 16.0 &&
+        pRect.size.height >= 36.0 &&
+        NSMaxY(pRect) <= NSMaxY(winCg) + 6.0) {
+      best = pRect;
+      CFRelease(bestCard);
+      bestCard = (AXUIElementRef)CFRetain(cur);
+    }
+  }
+
+  if (outCardElem) {
+    *outCardElem = bestCard;
+  } else {
+    CFRelease(bestCard);
+  }
+  return best;
+}
+
+static void searchAxComposerDFS(AXUIElementRef node,
+                                CGRect winCg,
+                                int depth,
+                                int webAreaDepth,
+                                int *visited,
+                                int maxVisited,
+                                AXUIElementRef *bestElem,
+                                double *bestScore) {
+  if (!node || depth > 24 || *visited >= maxVisited) return;
+  (*visited)++;
+
+  NSString *role = axReadStringAttr(node, kAXRoleAttribute);
+  if ([role isEqualToString:@"AXWebArea"]) {
+    webAreaDepth += 1;
+  }
+
+  BOOL isTextInput = ([role isEqualToString:@"AXTextArea"] ||
+                      [role isEqualToString:@"AXTextField"] ||
+                      [role isEqualToString:@"AXComboBox"]);
+  if (isTextInput) {
+    CGRect rawR = CGRectZero;
+    if (axReadCgRect(node, &rawR)) {
+      CGRect r = (rawR.size.width < 160.0 && rawR.origin.y >= winCg.origin.y + winCg.size.height * 0.42)
+                     ? expandToComposerCardCg(node, rawR, winCg, NULL)
+                     : rawR;
+      CGFloat winBottom = NSMaxY(winCg);
+      CGFloat distFromBottom = winBottom - NSMaxY(r);
+      if (r.size.width >= 180.0 &&
+          r.size.width <= winCg.size.width - 14.0 &&
+          r.size.height >= 16.0 &&
+          r.size.height <= 380.0 &&
+          r.origin.x >= winCg.origin.x + 4.0 &&
+          distFromBottom >= -6.0 &&
+          distFromBottom <= 260.0 &&
+          r.origin.y >= winCg.origin.y + winCg.size.height * 0.42) {
+        double score = 1000.0 - fabs(distFromBottom - 52.0) * 2.0;
+        if ([role isEqualToString:@"AXTextArea"]) score += 200.0;
+        if (webAreaDepth <= 1) score += 260.0; // Prefer main Antigravity shell over embedded Browser/Sidecar webviews
+        if (axReadBoolAttr(node, kAXFocusedAttribute)) score += 120.0;
+
+        NSString *ph = [axReadStringAttr(node, kAXPlaceholderValueAttribute) lowercaseString];
+        NSString *desc = [axReadStringAttr(node, kAXDescriptionAttribute) lowercaseString];
+        NSString *hint = [NSString stringWithFormat:@"%@ %@", ph, desc];
+        if ([hint containsString:@"ask"] || [hint containsString:@"message"] ||
+            [hint containsString:@"prompt"] || [hint containsString:@"chat"] ||
+            [hint containsString:@"anything"] || [hint containsString:@"follow"] ||
+            [hint containsString:@"agent"] || [hint containsString:@"輸入"] ||
+            [hint containsString:@"输入"] || [hint containsString:@"詢問"] ||
+            [hint containsString:@"提问"] || [hint containsString:@"對話"] ||
+            [hint containsString:@"对话"]) {
+          score += 450.0;
+        }
+        if ([hint containsString:@"terminal"] || [hint containsString:@"xterm"] ||
+            [hint containsString:@"search"] || [hint containsString:@"find"] ||
+            [hint containsString:@"replace"] || [hint containsString:@"filter"]) {
+          score -= 350.0;
+        }
+
+        double relCenterX = (CGRectGetMidX(r) - winCg.origin.x) / fmax(1.0, winCg.size.width);
+        if (relCenterX >= 0.14 && relCenterX <= 0.78) score += 90.0;
+        score += fmin(160.0, r.size.width * 0.2);
+
+        if (score > *bestScore) {
+          *bestScore = score;
+          if (*bestElem) CFRelease(*bestElem);
+          *bestElem = (AXUIElementRef)CFRetain(node);
+        }
+      }
+    }
+  }
+
+  // Prune containers whose bounding box cannot possibly overlap a >=180px wide bottom composer
+  if (depth >= 2 && depth <= 11) {
+    CGRect subRect = CGRectZero;
+    if (axReadCgRect(node, &subRect) && subRect.size.height > 8.0 && subRect.size.width > 8.0) {
+      if (NSMaxY(subRect) < winCg.origin.y + winCg.size.height * 0.48 || subRect.size.width < 165.0) {
+        return;
+      }
+    }
+  }
+
+  CFTypeRef childrenRef = NULL;
+  if (AXUIElementCopyAttributeValue(node, kAXChildrenAttribute, &childrenRef) == kAXErrorSuccess && childrenRef) {
+    if (CFGetTypeID(childrenRef) == CFArrayGetTypeID()) {
+      CFArrayRef arr = (CFArrayRef)childrenRef;
+      CFIndex cnt = CFArrayGetCount(arr);
+      for (CFIndex i = cnt - 1; i >= 0; i--) {
+        if (*visited >= maxVisited) break;
+        CFTypeRef child = CFArrayGetValueAtIndex(arr, i);
+        if (child && CFGetTypeID(child) == AXUIElementGetTypeID()) {
+          // Cap each top-level pane / nested webview so a 10,000-node Right Browser Pane never starves Center Chat!
+          int childCap = maxVisited;
+          if (webAreaDepth >= 2) {
+            childCap = fmin(maxVisited, *visited + 220);
+          } else if (depth <= 6 && cnt >= 2 && cnt <= 10) {
+            childCap = fmin(maxVisited, *visited + 600);
+          }
+          searchAxComposerDFS((AXUIElementRef)child, winCg, depth + 1, webAreaDepth, visited, childCap, bestElem, bestScore);
+        }
+      }
+    }
+    CFRelease(childrenRef);
+  }
+}
+
+- (BOOL)isValidCachedComposerCg:(CGRect)r inWindowCg:(CGRect)winCg {
+  CGFloat distFromBottom = NSMaxY(winCg) - NSMaxY(r);
+  return (r.size.width >= 180.0 &&
+          r.size.width <= winCg.size.width - 12.0 &&
+          r.size.height >= 24.0 &&
+          r.size.height <= 400.0 &&
+          r.origin.x >= winCg.origin.x - 2.0 &&
+          NSMaxX(r) <= NSMaxX(winCg) + 4.0 &&
+          distFromBottom >= -6.0 &&
+          distFromBottom <= 260.0);
+}
+
+- (void)clearAxCacheForNewWindow {
+  if (_cachedInputElem) { CFRelease(_cachedInputElem); _cachedInputElem = NULL; }
+  if (_cachedCardElem) { CFRelease(_cachedCardElem); _cachedCardElem = NULL; }
+}
+
+- (BOOL)findComposerCocoaRectViaAXForPid:(pid_t)pid winCg:(CGRect)winCg primaryH:(CGFloat)primaryH outRect:(NSRect *)outCocoaRect {
+  if (!AXIsProcessTrusted()) return NO;
+
+  if (_axAppPid != pid || !_axApp) {
+    if (_axApp) { CFRelease(_axApp); _axApp = NULL; }
+    if (_cachedWinElem) { CFRelease(_cachedWinElem); _cachedWinElem = NULL; }
+    [self clearAxCacheForNewWindow];
+    _axAppPid = pid;
+    _axApp = AXUIElementCreateApplication(pid);
+    if (_axApp) {
+      AXUIElementSetMessagingTimeout(_axApp, 0.12);
+      AXUIElementSetAttributeValue(_axApp, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+    }
+  }
+  if (!_axApp) return NO;
+
+  AXUIElementRef winElem = NULL;
+  CFTypeRef focusedWin = NULL;
+  if (AXUIElementCopyAttributeValue(_axApp, kAXFocusedWindowAttribute, &focusedWin) == kAXErrorSuccess && focusedWin) {
+    if (CFGetTypeID(focusedWin) == AXUIElementGetTypeID()) {
+      winElem = (AXUIElementRef)focusedWin;
+    } else {
+      CFRelease(focusedWin);
+    }
+  }
+  if (!winElem) {
+    CFTypeRef mainWin = NULL;
+    if (AXUIElementCopyAttributeValue(_axApp, kAXMainWindowAttribute, &mainWin) == kAXErrorSuccess && mainWin) {
+      if (CFGetTypeID(mainWin) == AXUIElementGetTypeID()) {
+        winElem = (AXUIElementRef)mainWin;
+      } else {
+        CFRelease(mainWin);
+      }
+    }
+  }
+  if (!winElem) return NO;
+
+  // Detect Cmd+~ switching between multiple Antigravity windows sharing the same Electron PID!
+  if (!_cachedWinElem || !CFEqual(winElem, _cachedWinElem)) {
+    if (_cachedWinElem) CFRelease(_cachedWinElem);
+    _cachedWinElem = (AXUIElementRef)CFRetain(winElem);
+    [self clearAxCacheForNewWindow];
+    _lastAxTreeScanMs = 0;
+  }
+
+  double nowMs = [[NSDate date] timeIntervalSince1970] * 1000.0;
+
+  // 1. Ultra-fast cached path (~0.15ms): tracks Left Sidebar & Right Pane toggles/resizes in real time!
+  if (_cachedInputElem && (nowMs - _lastAxTreeScanMs < 6000.0)) {
+    CGRect curCg = CGRectZero;
+    if (axReadCgRect(_cachedInputElem, &curCg) && curCg.size.height > 4.0) {
+      AXUIElementRef cardRef = NULL;
+      CGRect cardCg = expandToComposerCardCg(_cachedInputElem, curCg, winCg, &cardRef);
+      if ([self isValidCachedComposerCg:cardCg inWindowCg:winCg]) {
+        if (_cachedCardElem) CFRelease(_cachedCardElem);
+        _cachedCardElem = cardRef;
+        CFRelease(winElem);
+        CGFloat cocoaY = primaryH - (cardCg.origin.y + cardCg.size.height);
+        *outCocoaRect = NSMakeRect(cardCg.origin.x, cocoaY, cardCg.size.width, cardCg.size.height);
+        return YES;
+      }
+      if (cardRef) CFRelease(cardRef);
+    }
+    if (_cachedInputElem) { CFRelease(_cachedInputElem); _cachedInputElem = NULL; }
+  }
+
+  // Throttle full tree scans to at most every 250ms
+  if (nowMs - _lastAxTreeScanMs < 250.0) {
+    CFRelease(winElem);
+    if (_cachedCardElem) {
+      CGRect cardCg = CGRectZero;
+      if (axReadCgRect(_cachedCardElem, &cardCg) && [self isValidCachedComposerCg:cardCg inWindowCg:winCg]) {
+        CGFloat cocoaY = primaryH - (cardCg.origin.y + cardCg.size.height);
+        *outCocoaRect = NSMakeRect(cardCg.origin.x, cocoaY, cardCg.size.width, cardCg.size.height);
+        return YES;
+      }
+    }
+    return NO;
+  }
+  _lastAxTreeScanMs = nowMs;
+  AXUIElementSetAttributeValue(_axApp, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+
+  AXUIElementRef bestElem = NULL;
+  double bestScore = -1e9;
+  int visited = 0;
+  searchAxComposerDFS(winElem, winCg, 0, 0, &visited, 2400, &bestElem, &bestScore);
+  CFRelease(winElem);
+
+  if (bestElem) {
+    if (_cachedInputElem) CFRelease(_cachedInputElem);
+    _cachedInputElem = bestElem;
+    CGRect curCg = CGRectZero;
+    if (axReadCgRect(_cachedInputElem, &curCg)) {
+      AXUIElementRef cardRef = NULL;
+      CGRect cardCg = expandToComposerCardCg(_cachedInputElem, curCg, winCg, &cardRef);
+      if ([self isValidCachedComposerCg:cardCg inWindowCg:winCg]) {
+        if (_cachedCardElem) CFRelease(_cachedCardElem);
+        _cachedCardElem = cardRef;
+        CGFloat cocoaY = primaryH - (cardCg.origin.y + cardCg.size.height);
+        *outCocoaRect = NSMakeRect(cardCg.origin.x, cocoaY, cardCg.size.width, cardCg.size.height);
+        return YES;
+      }
+      if (cardRef) CFRelease(cardRef);
+    }
+  }
+
+  // Backup: if inner textarea briefly remounted, check outer Composer Card element
+  if (_cachedCardElem) {
+    CGRect cardCg = CGRectZero;
+    if (axReadCgRect(_cachedCardElem, &cardCg) && [self isValidCachedComposerCg:cardCg inWindowCg:winCg]) {
+      CGFloat cocoaY = primaryH - (cardCg.origin.y + cardCg.size.height);
+      *outCocoaRect = NSMakeRect(cardCg.origin.x, cocoaY, cardCg.size.width, cardCg.size.height);
+      return YES;
+    }
+    CFRelease(_cachedCardElem);
+    _cachedCardElem = NULL;
+  }
+  return NO;
+}
+
+- (BOOL)findActiveAntigravityBounds:(NSRect *)outCocoaRect outPid:(pid_t *)outPid outWinCg:(CGRect *)outWinCg outPrimaryH:(CGFloat *)outPrimaryH {
   NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
   if (!front) return NO;
 
@@ -956,8 +1417,6 @@ static const CGFloat kPadY = 2.0;
   BOOL found = NO;
   CGRect bestCg = CGRectZero;
 
-  // CGWindowListCopyWindowInfo is ordered front-to-back (Z-order):
-  // pick the FIRST normal main Antigravity window so multi-window switching tracks the focused window!
   for (NSDictionary *w in (__bridge NSArray *)list) {
     pid_t pid = [w[(id)kCGWindowOwnerPID] intValue];
     int layer = [w[(id)kCGWindowLayer] intValue];
@@ -978,6 +1437,9 @@ static const CGFloat kPadY = 2.0;
   CGFloat primaryH = primary ? primary.frame.size.height : 1080.0;
   CGFloat cocoaY = primaryH - (bestCg.origin.y + bestCg.size.height);
   *outCocoaRect = NSMakeRect(bestCg.origin.x, cocoaY, bestCg.size.width, bestCg.size.height);
+  if (outPid) *outPid = agyPid;
+  if (outWinCg) *outWinCg = bestCg;
+  if (outPrimaryH) *outPrimaryH = primaryH;
   return YES;
 }
 
@@ -991,7 +1453,10 @@ static const CGFloat kPadY = 2.0;
   }
 
   NSRect winRect = NSZeroRect;
-  if (![self findActiveAntigravityBounds:&winRect]) {
+  pid_t agyPid = 0;
+  CGRect winCg = CGRectZero;
+  CGFloat primaryH = 1080.0;
+  if (![self findActiveAntigravityBounds:&winRect outPid:&agyPid outWinCg:&winCg outPrimaryH:&primaryH]) {
     if (_appVisible) {
       [_panel orderOut:nil];
       _appVisible = NO;
@@ -1000,16 +1465,55 @@ static const CGFloat kPadY = 2.0;
   }
 
   if (!_isDragging) {
-    NSSize panelSize = _panel.frame.size;
-    CGFloat sidebarOffset = (winRect.size.width >= 1100.0) ? 125.0 : 0.0;
-    CGFloat defaultX = winRect.origin.x + winRect.size.width * 0.5 + sidebarOffset - panelSize.width * 0.5;
-    CGFloat defaultY = winRect.origin.y + 108.0;
+    BOOL axNow = AXIsProcessTrusted();
+    NSRect composerRect = NSZeroRect;
+    BOOL hasExactComposer = ([_anchorPreset isEqualToString:@"above_input"] || [_anchorPreset isEqualToString:@"center"]) &&
+                            [self findComposerCocoaRectViaAXForPid:agyPid winCg:winCg primaryH:primaryH outRect:&composerRect];
 
-    if ([_anchorPreset isEqualToString:@"center"]) {
-      defaultY = winRect.origin.y + 3.0;
+    CGFloat leftSidebarEst = (winRect.size.width >= 1100.0) ? 250.0 : 0.0;
+    CGFloat rightAuxW = (_auxPaneWidth > 80.0 && _auxPaneWidth < winRect.size.width - 320.0) ? _auxPaneWidth : 0.0;
+    CGFloat chatLeft = winRect.origin.x + leftSidebarEst;
+    CGFloat chatRight = winRect.origin.x + winRect.size.width - rightAuxW;
+    CGFloat chatW = fmax(260.0, chatRight - chatLeft);
+
+    CGFloat newAvailW = 0;
+    if (hasExactComposer) {
+      newAvailW = composerRect.size.width;
     } else if ([_anchorPreset isEqualToString:@"right"]) {
-      defaultX = winRect.origin.x + winRect.size.width - panelSize.width - 14.0;
-      defaultY = winRect.origin.y + 8.0;
+      newAvailW = winRect.size.width - 28.0;
+    } else {
+      newAvailW = fmin(780.0, chatW - 28.0);
+    }
+
+    if (fabs(newAvailW - _availContainerWidth) >= 6.0 || axNow != _lastAxTrusted) {
+      _availContainerWidth = newAvailW;
+      _lastAxTrusted = axNow;
+      [self refreshCanvas];
+    }
+
+    NSSize panelSize = _panel.frame.size;
+    CGFloat defaultX = 0;
+    CGFloat defaultY = 0;
+
+    if (hasExactComposer) {
+      // Exact 1px real-time tracking of Antigravity's actual Input Box!
+      defaultX = composerRect.origin.x + (composerRect.size.width - panelSize.width) * 0.5;
+      if ([_anchorPreset isEqualToString:@"above_input"]) {
+        defaultY = NSMaxY(composerRect) - kPadY; // Flush on top border of input box
+      } else {
+        defaultY = fmax(winRect.origin.y + 1.0, composerRect.origin.y - panelSize.height + kPadY);
+      }
+    } else {
+      // Fallback geometry using Sidecar-reported Right Aux Pane width
+      defaultX = chatLeft + (chatW - panelSize.width) * 0.5;
+      defaultY = winRect.origin.y + 108.0;
+
+      if ([_anchorPreset isEqualToString:@"center"]) {
+        defaultY = winRect.origin.y + 3.0;
+      } else if ([_anchorPreset isEqualToString:@"right"]) {
+        defaultX = winRect.origin.x + winRect.size.width - panelSize.width - 14.0;
+        defaultY = winRect.origin.y + 8.0;
+      }
     }
 
     CGFloat targetX = round(defaultX + _offsetX);
@@ -1070,6 +1574,7 @@ static const CGFloat kPadY = 2.0;
   _canvas.detailLevel = [self detailLevelForStyle];
   _canvas.cardSurface = ![_surfaceStyle isEqualToString:@"seamless"];
   _canvas.dockedTabStyle = [_anchorPreset isEqualToString:@"above_input"];
+  _canvas.showAxPill = (!AXIsProcessTrusted() && !_hideAxHint);
   _canvas.isRunning = (_isRunning && _startedAtMs > 0);
   _canvas.sparkValues = _recentTps ?: @[];
   _canvas.modelBadge = _shortModel.length ? _shortModel : @"Gemini";
@@ -1140,7 +1645,17 @@ static const CGFloat kPadY = 2.0;
     }
   }
 
+  // Auto-fit detailLevel down (2 -> 1 -> 0) when left/right panes narrow the Chat Input Box!
+  NSInteger targetLevel = [self detailLevelForStyle];
+  _canvas.detailLevel = targetLevel;
   CGFloat desiredW = [_canvas preferredWindowWidth];
+  if (_availContainerWidth > 180.0) {
+    while (_canvas.detailLevel > 0 && desiredW > _availContainerWidth + 6.0) {
+      _canvas.detailLevel -= 1;
+      desiredW = [_canvas preferredWindowWidth];
+    }
+  }
+
   CGFloat desiredH = [_canvas preferredWindowHeight];
   NSRect cur = _panel.frame;
   if (fabs(cur.size.width - desiredW) >= 1.5 || fabs(cur.size.height - desiredH) >= 1.0) {
@@ -1149,7 +1664,6 @@ static const CGFloat kPadY = 2.0;
     cur.size.height = desiredH;
     cur.origin.x = round(centerX - desiredW * 0.5);
     [_panel setFrame:cur display:YES];
-    [self repositionToAntigravityWindow];
   }
   [_canvas setNeedsDisplay:YES];
 }
@@ -1170,7 +1684,8 @@ static const CGFloat kPadY = 2.0;
   }
 
   _fetchInFlight = YES;
-  NSString *urlStr = [NSString stringWithFormat:@"http://127.0.0.1:%d/api/hud-data", self.port];
+  int axFlag = AXIsProcessTrusted() ? 1 : 0;
+  NSString *urlStr = [NSString stringWithFormat:@"http://127.0.0.1:%d/api/hud-data?axTrusted=%d", self.port, axFlag];
   NSURL *url = [NSURL URLWithString:urlStr];
   __weak typeof(self) weakSelf = self;
 
@@ -1186,12 +1701,14 @@ static const CGFloat kPadY = 2.0;
       if (![json isKindOfClass:[NSDictionary class]]) return;
 
       if (json[@"hudEnabled"] != nil) s->_hudEnabled = [json[@"hudEnabled"] boolValue];
+      if (json[@"hideAxHint"] != nil) s->_hideAxHint = [json[@"hideAxHint"] boolValue];
       if ([json[@"themeMode"] isKindOfClass:[NSString class]]) s->_themeMode = json[@"themeMode"];
       if ([json[@"hostTheme"] isKindOfClass:[NSString class]]) s->_hostTheme = json[@"hostTheme"];
       if ([json[@"hudStyle"] isKindOfClass:[NSString class]]) s->_hudStyle = json[@"hudStyle"];
       if ([json[@"surfaceStyle"] isKindOfClass:[NSString class]]) s->_surfaceStyle = json[@"surfaceStyle"];
       if ([json[@"sizeMode"] isKindOfClass:[NSString class]]) s->_sizeMode = json[@"sizeMode"];
       if ([json[@"anchorPreset"] isKindOfClass:[NSString class]]) s->_anchorPreset = json[@"anchorPreset"];
+      if ([json[@"auxPaneWidth"] isKindOfClass:[NSNumber class]]) s->_auxPaneWidth = [json[@"auxPaneWidth"] doubleValue];
 
       if (json[@"resetSeq"] != nil) {
         NSInteger seq = [json[@"resetSeq"] integerValue];
@@ -1200,6 +1717,14 @@ static const CGFloat kPadY = 2.0;
           s->_offsetY = 0;
         }
         s->_lastResetSeq = seq;
+      }
+
+      if (json[@"promptAxSeq"] != nil) {
+        NSInteger pseq = [json[@"promptAxSeq"] integerValue];
+        if (s->_lastPromptAxSeq >= 0 && pseq != s->_lastPromptAxSeq) {
+          [s requestAxPermissionAction];
+        }
+        s->_lastPromptAxSeq = pseq;
       }
 
       if (json[@"serverNow"]) {

@@ -79,13 +79,20 @@
       <section class="card hud-controls-card">
         <div class="hud-ctrl-row">
           <div class="hud-ctrl-info">
-            <div class="hud-ctrl-title">输入框底部实时速度条 (HUD)</div>
-            <div class="hud-ctrl-desc">悬浮于窗口底部，支持鼠标自由拖拽到输入框上/下方，双击复位</div>
+            <div class="hud-ctrl-title">输入框上沿实时速度条 (HUD)</div>
+            <div class="hud-ctrl-desc">吸附于聊天输入框上方，支持拖拽微调、双击复位与右键切换样式</div>
           </div>
           <div class="hud-ctrl-actions">
-            <button type="button" id="btn-reset-hud" class="mini-btn" title="恢复到底部居中默认位置">复位</button>
+            <button type="button" id="btn-reset-hud" class="mini-btn" title="恢复到输入框上沿居中位置">复位</button>
             <button type="button" id="btn-toggle-hud" class="toggle-pill on" aria-pressed="true">已开启</button>
           </div>
+        </div>
+        <div class="hud-ctrl-row sub-row">
+          <div class="hud-ctrl-info">
+            <div class="hud-ctrl-title">左右分栏像素级自适应吸附</div>
+            <div class="hud-ctrl-desc" id="ax-status-desc">授权 macOS 辅助功能后，开关左右任意侧栏或调整宽度均 1px 实时贴合输入框</div>
+          </div>
+          <button type="button" id="btn-prompt-ax" class="mini-btn">授权开启</button>
         </div>
         <div class="hud-ctrl-row sub-row">
           <div class="hud-ctrl-info">

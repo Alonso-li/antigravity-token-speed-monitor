@@ -35,8 +35,9 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 </dict>
 </plist>
 PLIST
-  clang -Wall -O2 -fobjc-arc -framework Cocoa -framework CoreGraphics \
+  clang -Wall -O2 -fobjc-arc -framework Cocoa -framework CoreGraphics -framework ApplicationServices \
     "$DIR/hud/hud.m" -o "$APP_CONTENTS/MacOS/token-speed-hud"
+  codesign --force --deep --sign - --identifier com.antigravity.plugin.token-speed-hud "$DIR/bin/TokenSpeedHUD.app" 2>/dev/null || true
   node -e 'process.stdout.write(process.arch)' > "$APP_CONTENTS/.built-arch"
   echo "==> Built successfully: $APP_CONTENTS/MacOS/token-speed-hud"
 else

@@ -24,6 +24,7 @@ function readHudConfig() {
     return {
       hudEnabled: raw.hudEnabled !== false,
       chatSummaryEnabled: raw.chatSummaryEnabled !== false,
+      hideAxHint: raw.hideAxHint === true,
       themeMode: ['auto', 'light', 'dark'].includes(raw.themeMode) ? raw.themeMode : 'auto',
       hostTheme: ['light', 'dark'].includes(raw.hostTheme) ? raw.hostTheme : '',
       hudStyle: ['pro', 'standard', 'minimal'].includes(raw.hudStyle) ? raw.hudStyle : 'pro',
@@ -33,11 +34,13 @@ function readHudConfig() {
       offsetX: Number(raw.offsetX) || 0,
       offsetY: Number(raw.offsetY) || 0,
       resetSeq: Number(raw.resetSeq) || 0,
+      promptAxSeq: Number(raw.promptAxSeq) || 0,
     };
   } catch {
     return {
       hudEnabled: true,
       chatSummaryEnabled: true,
+      hideAxHint: false,
       themeMode: 'auto',
       hostTheme: '',
       hudStyle: 'pro',
@@ -47,6 +50,7 @@ function readHudConfig() {
       offsetX: 0,
       offsetY: 0,
       resetSeq: 0,
+      promptAxSeq: 0,
     };
   }
 }
@@ -451,6 +455,10 @@ for (const [route, [file, type]] of Object.entries(STATIC)) {
 app.api(
   '/api/metrics',
   (data) => {
+    if (data.auxWidth !== undefined) {
+      const w = Number(data.auxWidth) || 0;
+      auxPaneState = { width: w > 60 ? w : 0, ts: Date.now() };
+    }
     const scope = data.scope === 'all' ? 'all' : 'current';
     const conv = data.conversationId || app.config.conversationId || '';
 
@@ -624,6 +632,7 @@ function splitLatestTurnsFromTranscript(convId, mergedSteps) {
 }
 
 let lastUiFocus = { convId: '', ts: 0 };
+let auxPaneState = { width: 0, ts: 0 };
 let eventsDirCache = { dir: '', mtimeMs: 0, convId: '', ts: 0 };
 
 function readLatestSidecarEventConv() {
@@ -692,15 +701,22 @@ function resolveActiveConversationForHud() {
   return listRecentConversations(1)[0] || '';
 }
 
+let hudAxTrusted = false;
+
 app.api(
   '/api/hud-data',
-  () => {
+  (data) => {
+    if (data?.axTrusted !== undefined) {
+      hudAxTrusted = data.axTrusted === '1' || data.axTrusted === 'true' || data.axTrusted === true;
+    }
     const cfg = readHudConfig();
     const convId = resolveActiveConversationForHud();
     if (!convId) {
       return {
         hudEnabled: cfg.hudEnabled,
+        hideAxHint: cfg.hideAxHint,
         resetSeq: cfg.resetSeq,
+        promptAxSeq: cfg.promptAxSeq,
         serverNow: Date.now(),
         hasData: false,
         status: 'idle',
@@ -752,15 +768,20 @@ app.api(
     const turnToolCount = currentTurnSteps.reduce((acc, s) => acc + (s.tool_count || 0), 0);
     const todayTotals = getTodayTotalsCached();
 
+    const activeAuxWidth = Date.now() - auxPaneState.ts < 2400 ? auxPaneState.width : 0;
+
     return {
       hudEnabled: cfg.hudEnabled,
+      hideAxHint: cfg.hideAxHint,
       themeMode: cfg.themeMode,
       hostTheme: cfg.hostTheme,
       hudStyle: cfg.hudStyle,
       surfaceStyle: cfg.surfaceStyle,
       sizeMode: cfg.sizeMode,
       anchorPreset: cfg.anchorPreset,
+      auxPaneWidth: activeAuxWidth,
       resetSeq: cfg.resetSeq,
+      promptAxSeq: cfg.promptAxSeq,
       serverNow: Date.now(),
       hasData: steps.length > 0 || res.live.status === 'running',
       conversationId: convId,
@@ -792,7 +813,7 @@ app.api(
   'GET'
 );
 
-app.api('/api/settings', () => readHudConfig(), 'GET');
+app.api('/api/settings', () => ({ ...readHudConfig(), axTrusted: hudAxTrusted }), 'GET');
 
 app.api(
   '/api/focus-conv',
@@ -802,6 +823,16 @@ app.api(
       lastUiFocus = { convId: cid, ts: Date.now() };
     }
     return { ok: true, conversationId: lastUiFocus.convId };
+  },
+  'GET'
+);
+
+app.api(
+  '/api/pane-layout',
+  (data) => {
+    const w = Number(data.auxWidth) || 0;
+    auxPaneState = { width: w > 60 ? w : 0, ts: Date.now() };
+    return { ok: true, auxPaneWidth: auxPaneState.width };
   },
   'GET'
 );
@@ -848,9 +879,28 @@ function ensureHudBinary() {
     try {
       execFileSync(
         '/usr/bin/clang',
-        ['-O2', '-fobjc-arc', '-framework', 'Cocoa', '-framework', 'CoreGraphics', HUD_SRC, '-o', HUD_BIN],
+        [
+          '-O2',
+          '-fobjc-arc',
+          '-framework',
+          'Cocoa',
+          '-framework',
+          'CoreGraphics',
+          '-framework',
+          'ApplicationServices',
+          HUD_SRC,
+          '-o',
+          HUD_BIN,
+        ],
         { stdio: 'pipe' }
       );
+      try {
+        execFileSync(
+          '/usr/bin/codesign',
+          ['--force', '--deep', '--sign', '-', '--identifier', 'com.antigravity.plugin.token-speed-hud', join(PLUGIN_ROOT, 'bin', 'TokenSpeedHUD.app')],
+          { stdio: 'pipe' }
+        );
+      } catch {}
       writeFileSync(archMarker, process.arch, 'utf-8');
     } catch (err) {
       console.error('[hud] failed to build HUD binary (on macOS, ensure Xcode Command Line Tools are installed via `xcode-select --install`):', err?.message || err);
@@ -925,14 +975,21 @@ app.api(
     if (typeof data.anchorPreset === 'string' && ['above_input', 'center', 'right', 'left'].includes(data.anchorPreset)) {
       patch.anchorPreset = data.anchorPreset;
     }
+    if (data.hideAxHint !== undefined) {
+      patch.hideAxHint = data.hideAxHint === true || data.hideAxHint === 'true';
+    }
     if (data.resetPosition === 'true' || data.resetPosition === true) {
       patch.offsetX = 0;
       patch.offsetY = 0;
       patch.resetSeq = (cur.resetSeq || 0) + 1;
     }
+    if (data.promptAx === 'true' || data.promptAx === true) {
+      patch.hideAxHint = false;
+      patch.promptAxSeq = (cur.promptAxSeq || 0) + 1;
+    }
     const updated = writeHudConfig(patch);
     syncHudProcess();
-    return updated;
+    return { ...updated, axTrusted: hudAxTrusted };
   },
   'GET'
 );
